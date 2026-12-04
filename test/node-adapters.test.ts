@@ -194,6 +194,12 @@ describe("adapters", () => {
     expect(toNodeHandler(toFetchHandler(simpleNodeHandler))).toBe(simpleNodeHandler);
   });
 
+  test("toNodeHandler is assignable to node:http and node:http2 servers", () => {
+    const nodeHandler = toNodeHandler(simpleWebHandler);
+    expect(createServer(nodeHandler)).toBeDefined();
+    expect(http2.createServer(nodeHandler)).toBeDefined();
+  });
+
   // See `hasAmbiguousPath`. Bun/Deno parse the request line themselves.
   test.skipIf(isDeno || isBun)("toNodeHandler rejects ambiguous paths", async () => {
     // Explicit content-length so the raw response body can be compared exactly.
@@ -201,7 +207,7 @@ describe("adapters", () => {
       const { pathname } = new URL(request.url);
       return new Response(pathname, { headers: { "content-length": String(pathname.length) } });
     };
-    const nodeHandler = toNodeHandler(webHandler) as NodeHttp1Handler;
+    const nodeHandler = toNodeHandler(webHandler);
     const guard = (_req: unknown, res: NodeServerResponse) => {
       res.statusCode = 401;
       res.end();

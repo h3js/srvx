@@ -1,5 +1,7 @@
 import type {
   FetchHandler,
+  NodeHttp1Handler,
+  NodeHttp2Handler,
   NodeHttpHandler,
   NodeServerRequest,
   NodeServerResponse,
@@ -22,9 +24,9 @@ export type AdapterMeta = {
 export function toNodeHandler(
   handler: FetchHandler & AdapterMeta,
   options?: { maxRequestBodySize?: number; trustProxy?: TrustProxyOption },
-): NodeHttpHandler & AdapterMeta {
+): NodeHttp1Handler & NodeHttp2Handler & AdapterMeta {
   if (handler.__nodeHandler) {
-    return handler.__nodeHandler;
+    return handler.__nodeHandler as NodeHttp1Handler & NodeHttp2Handler & AdapterMeta;
   }
 
   function convertedNodeHandler(nodeReq: NodeServerRequest, nodeRes: NodeServerResponse) {
