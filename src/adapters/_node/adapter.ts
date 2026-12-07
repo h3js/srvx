@@ -8,7 +8,7 @@ import type {
 import type { TrustProxyOption } from "../../_trust-proxy.ts";
 import { fetchNodeHandler } from "../node.ts";
 import { NodeRequest } from "./request.ts";
-import { handleSendError, sendNodeResponse } from "./send.ts";
+import { handleSendError, sendErrorResponse, sendNodeResponse } from "./send.ts";
 import { hasAmbiguousPath } from "./url.ts";
 
 export type AdapterMeta = {
@@ -43,10 +43,17 @@ export function toNodeHandler(
       maxRequestBodySize: options?.maxRequestBodySize,
       trustProxy: options?.trustProxy,
     });
-    const res = handler(request);
-    return typeof (res as Promise<Response>)?.then === "function"
-      ? (res as Promise<Response>).then((resolvedRes) => send(nodeRes, resolvedRes))
-      : send(nodeRes, res as Response);
+    try {
+      const res = handler(request);
+      return typeof (res as Promise<Response>)?.then === "function"
+        ? (res as Promise<Response>).then(
+            (resolvedRes) => send(nodeRes, resolvedRes),
+            (error) => sendErrorResponse(nodeRes, error),
+          )
+        : send(nodeRes, res as Response);
+    } catch (error) {
+      sendErrorResponse(nodeRes, error);
+    }
   }
 
   (convertedNodeHandler as AdapterMeta).__fetchHandler = handler;

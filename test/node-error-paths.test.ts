@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { FastResponse, sendNodeResponse, serve, toNodeHandler } from "../src/adapters/node.ts";
 import type { NodeHttp1Handler, NodeServerResponse, ServerRequest } from "../src/types.ts";
 import { addExecUnhandledThrowTests } from "./_error-tests.ts";
@@ -147,15 +147,23 @@ describe("node adapter malformed responses (#290)", () => {
     );
   });
 
-  // node:http ignores the request listener's return value, so a rejection from
-  // `sendNodeResponse` has no consumer and would surface as a fatal
-  // `unhandledRejection` -- the `serve()` path answers 500 for the same failure.
-  test("toNodeHandler answers 500 for an unserializable response", async () => {
-    const captured = captureProcessErrors("unhandledRejection");
+  const invalidResponse = () => new FastResponse("x", { status: 99 });
 
-    const server = createServer(
-      toNodeHandler(() => new FastResponse("x", { status: 99 })) as NodeHttp1Handler,
-    );
+  test.each([
+    ["a synchronous constructor error", invalidResponse],
+    ["an asynchronous constructor error", async () => invalidResponse()],
+    [
+      "a serialization error",
+      (req: ServerRequest) => {
+        vi.spyOn(req.runtime!.node!.res!, "writeHead").mockImplementationOnce(() => {
+          throw new Error("writeHead failed");
+        });
+        return new FastResponse("x");
+      },
+    ],
+  ] as const)("toNodeHandler answers 500 for %s", async (_, handler) => {
+    const captured = captureProcessErrors("unhandledRejection");
+    const server = createServer(toNodeHandler(handler) as NodeHttp1Handler);
     // Intentional failure: silence the adapter's diagnostic for this test.
     const consoleError = console.error;
     console.error = () => {};
@@ -165,8 +173,6 @@ describe("node adapter malformed responses (#290)", () => {
       const res = await fetch(`http://localhost:${port}/`, { signal: AbortSignal.timeout(1000) });
       expect(res.status).toBe(500);
       expect(await res.text()).toBe("");
-
-      await new Promise((r) => setTimeout(r, 50));
       expect(captured).toEqual([]);
     } finally {
       console.error = consoleError;

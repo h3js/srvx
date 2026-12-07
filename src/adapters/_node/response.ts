@@ -18,16 +18,6 @@ export interface PreparedNodeResponse {
 }
 
 /**
- * Replaces the headers of a response init.
- *
- * `init` may be a `Response` (e.g. `new Response(res.body, res)`), whose
- * `status` and `statusText` are prototype getters that an object spread drops.
- */
-function withHeaders(init: ResponseInit | undefined, headers: HeadersInit): ResponseInit {
-  return { status: init?.status, statusText: init?.statusText, headers };
-}
-
-/**
  * Releases a body that will never be read: streams are cancelled/destroyed so
  * their source is freed. Duck-typed pipe objects (e.g. React's PipeableStream)
  * expose `abort()` instead of `destroy()`. Non-stream bodies are ignored.
@@ -72,14 +62,27 @@ export const NodeResponse: {
 
   class NodeResponse implements Partial<Response> {
     #body?: ResponseBody | null;
-    #init?: ResponseInit;
+    #status?: number;
+    #statusText?: string;
     #headers?: Headers;
     #response?: globalThis.Response;
     #contentLength?: number;
 
     constructor(body?: ResponseBody | null, init?: ResponseInit) {
+      if (init) {
+        const status = Number(init.status ?? 200);
+        // The Node adapter also accepts informational HTTP statuses.
+        if (!Number.isInteger(status) || status < 100 || status > 599) {
+          throw new RangeError(`Invalid response status code: ${status}`);
+        }
+        this.#status = status;
+        this.#statusText = init.statusText;
+        const headers = init.headers;
+        if (headers !== undefined) {
+          this.#headers = new Headers(headers);
+        }
+      }
       this.#body = body;
-      this.#init = init;
     }
 
     static [Symbol.hasInstance](val: unknown) {
@@ -97,21 +100,16 @@ export const NodeResponse: {
       if (body === undefined) {
         throw new TypeError("Value is not JSON serializable");
       }
-      let headers = init?.headers;
-      if (!headers) {
-        headers = { "content-type": "application/json" };
-      } else {
-        const merged = new Headers(headers);
-        if (!merged.has("content-type")) {
-          merged.set("content-type", "application/json");
-        }
-        headers = merged;
+      const response = new NodeResponse(body, init);
+      const headers = response.headers;
+      if (!headers.has("content-type")) {
+        headers.set("content-type", "application/json");
       }
-      return new NodeResponse(body, init ? withHeaders(init, headers) : { headers });
+      return response;
     }
 
     get status(): number {
-      return this.#response?.status || this.#init?.status || 200;
+      return this.#response?.status ?? this.#status ?? 200;
     }
 
     get statusText(): string {
@@ -119,23 +117,14 @@ export const NodeResponse: {
       // Bun and Deno) rather than Node's `STATUS_CODES` phrase (e.g. "OK").
       // Node uses an explicit "" verbatim in `writeHead`, so the wire status
       // line carries an empty reason phrase too (legal per RFC 9112).
-      return this.#response?.statusText || this.#init?.statusText || "";
+      return this.#response?.statusText || this.#statusText || "";
     }
 
     get headers(): Headers {
       if (this.#response) {
         return this.#response.headers;
       }
-      if (this.#headers) {
-        return this.#headers;
-      }
-      // Copy the init headers instead of adopting the caller's instance, so that
-      // mutating `res.headers` can't leak back into a shared "template" Headers
-      // (CORS/security presets, per-route defaults), matching native `Response`.
-      // The copy is lazy: it only happens once someone reaches for `.headers`.
-      // The read-only path (`_toNodeResponse()`) iterates `#init.headers`
-      // directly and stays zero-copy.
-      return (this.#headers = new Headers(this.#init?.headers));
+      return (this.#headers ??= new Headers());
     }
 
     get ok(): boolean {
@@ -187,11 +176,13 @@ export const NodeResponse: {
         this.#contentLength = body.size;
       }
 
-      this.#response = new NativeResponse(
-        body,
-        this.#headers ? withHeaders(this.#init, this.#headers) : this.#init,
-      );
-      this.#init = undefined;
+      this.#response = new NativeResponse(body, {
+        status: this.#status,
+        statusText: this.#statusText,
+        headers: this.#headers,
+      });
+      this.#status = undefined;
+      this.#statusText = undefined;
       this.#headers = undefined;
       this.#body = undefined;
 
@@ -213,11 +204,8 @@ export const NodeResponse: {
           contentLength = this.#contentLength;
         }
       } else if (this.#body != null && isNullBodyStatus(status)) {
-        // A body on a null-body status (1xx, 204, 205, 304). Native `Response`
-        // throws for it; `FastResponse` skips that check (like its other
-        // constructor validation, kept out for speed), so ignore the body as if
-        // it were `null`: no body bytes and no derived content-type/length
-        // (RFC 9110 §8.6). Explicit headers, e.g. a 304's content-length, are kept.
+        // Discard the body and its derived headers for null-body statuses
+        // (RFC 9110 §8.6). Keep explicit headers, such as a 304's content-length.
         disposeBody(this.#body);
       } else if (this.#body != null) {
         // `!= null` (not a truthy check): an empty-string body is falsy but must
@@ -255,34 +243,15 @@ export const NodeResponse: {
 
       // Headers (flat rawHeaders-style list — avoids a per-response flatten in writeHead)
       const headers: string[] = [];
-      const initHeaders = this.#init?.headers;
-      const headerEntries =
-        this.#response?.headers ||
-        this.#headers ||
-        (initHeaders
-          ? Array.isArray(initHeaders)
-            ? initHeaders
-            : initHeaders?.entries
-              ? (initHeaders as Headers).entries()
-              : Object.entries(initHeaders)
-          : undefined);
+      const headerEntries = this.#response?.headers ?? this.#headers;
       let hasContentTypeHeader: boolean | undefined;
       let hasContentLength: boolean | undefined;
       if (headerEntries) {
         for (const [key, value] of headerEntries) {
-          // Normalize names once: enables case-insensitive content-type /
-          // content-length dedup and matches native Response header casing.
-          const lowerKey = typeof key === "string" ? key.toLowerCase() : String(key);
-          if (Array.isArray(value)) {
-            for (const v of value) {
-              headers.push(lowerKey, v);
-            }
-          } else {
-            headers.push(lowerKey, value);
-          }
-          if (lowerKey === "content-type") {
+          headers.push(key, value);
+          if (key === "content-type") {
             hasContentTypeHeader = true;
-          } else if (lowerKey === "content-length") {
+          } else if (key === "content-length") {
             hasContentLength = true;
           }
         }
@@ -297,7 +266,8 @@ export const NodeResponse: {
       }
 
       // Free up memory
-      this.#init = undefined;
+      this.#status = undefined;
+      this.#statusText = undefined;
       this.#headers = undefined;
       this.#response = undefined;
       this.#contentLength = undefined;

@@ -1299,6 +1299,22 @@ describe("reusePort", () => {
   });
 });
 
+describe("FastResponse constructor validation", () => {
+  test.each([99, 600, 200.5, Number.NaN])("rejects invalid status %s immediately", (status) => {
+    expect(() => new FastResponse("body", { status })).toThrow(RangeError);
+  });
+
+  test.each([
+    { headers: { "bad name": "value" } },
+    { headers: [["x-test", "bad\nvalue"]] },
+  ] satisfies { headers: HeadersInit }[])(
+    "rejects invalid headers immediately (%j)",
+    ({ headers }) => {
+      expect(() => new FastResponse("body", { headers })).toThrow(TypeError);
+    },
+  );
+});
+
 describe("FastResponse header dedup", () => {
   // `_toNodeResponse().headers` is a flat rawHeaders-style list; header names
   // are normalized to lowercase (matching native Response semantics).
@@ -2844,9 +2860,11 @@ describe("node fetch-spec correctness regressions", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const server = serve({
       port: 0,
-      fetch() {
-        // An invalid header value throws synchronously inside writeHead().
-        return new FastResponse("body", { headers: [["x-bad", "bad\r\ninjected"]] });
+      fetch(req) {
+        vi.spyOn(req.runtime!.node!.res!, "writeHead").mockImplementationOnce(() => {
+          throw new Error("writeHead failed");
+        });
+        return new FastResponse("body");
       },
     });
     await server.ready();
@@ -2864,8 +2882,11 @@ describe("node fetch-spec correctness regressions", () => {
     const server = serve({
       port: 0,
       silent: true,
-      fetch() {
-        return new FastResponse("body", { headers: [["x-bad", "bad\r\ninjected"]] });
+      fetch(req) {
+        vi.spyOn(req.runtime!.node!.res!, "writeHead").mockImplementationOnce(() => {
+          throw new Error("writeHead failed");
+        });
+        return new FastResponse("body");
       },
     });
     await server.ready();
