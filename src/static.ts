@@ -62,7 +62,7 @@ export interface StaticMiddlewareOptions {
    * `true` enables caching with a 64 MiB total budget and a 2 MiB per-entry cap; pass
    * `{ maxSize, maxEntrySize }` to customize either byte limit (non-positive or
    * non-finite values disable caching). Entries are keyed by canonical file path and
-   * encoding, validated against `(size, mtimeMs, dev, ino)`, and evicted LRU. While a
+   * encoding, validated against `(size, mtimeMs, ctimeMs, dev, ino)`, and evicted LRU. While a
    * cold response streams, up to `maxEntrySize` compressed bytes are buffered transiently
    * outside `maxSize` until completion, and concurrent cold misses compress independently.
    *
@@ -197,6 +197,7 @@ type CachedCompressedEntry = {
   body: Buffer;
   size: number;
   mtimeMs: number;
+  ctimeMs: number;
   dev: number;
   ino: number;
 };
@@ -279,6 +280,7 @@ type ServableFile = {
   handle: FileHandle;
   size: number;
   mtimeMs: number;
+  ctimeMs: number;
   realPath: string;
   dev: number;
   ino: number;
@@ -338,6 +340,7 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
     if (
       entry.size !== file.size ||
       entry.mtimeMs !== file.mtimeMs ||
+      entry.ctimeMs !== file.ctimeMs ||
       entry.dev !== file.dev ||
       entry.ino !== file.ino
     ) {
@@ -450,6 +453,7 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
               handle,
               size: fileStat.size,
               mtimeMs: fileStat.mtimeMs,
+              ctimeMs: fileStat.ctimeMs,
               realPath,
               dev: fileStat.dev,
               ino: fileStat.ino,
@@ -836,6 +840,7 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
             body,
             size: file.size,
             mtimeMs: file.mtimeMs,
+            ctimeMs: file.ctimeMs,
             dev: file.dev,
             ino: file.ino,
           });
