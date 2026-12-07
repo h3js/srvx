@@ -1,12 +1,11 @@
-import type { ServerMiddleware } from "./types.ts";
+import type { ResponseBody, ServerMiddleware } from "./types.ts";
 import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import type { Transform } from "node:stream";
 
 import { extname, join, resolve, sep } from "node:path";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { pipeline } from "node:stream";
+import { pipeline, Readable, Transform } from "node:stream";
 import { constants as zlibConstants, createBrotliCompress, createGzip } from "node:zlib";
 import { FastResponse } from "srvx";
 import { FastURL } from "./_url.ts";
@@ -55,6 +54,21 @@ export interface StaticMiddlewareOptions {
    * @default true
    */
   compress?: boolean;
+
+  /**
+   * Cache on-the-fly compressed bodies in memory so repeated `200` requests for an
+   * unchanged file do not re-run zlib. Off by default.
+   *
+   * `true` enables caching with a 64 MiB total budget and a 2 MiB per-entry cap; pass
+   * `{ maxSize, maxEntrySize }` to customize either byte limit (non-positive or
+   * non-finite values disable caching). Entries are keyed by canonical file path and
+   * encoding, validated against `(size, mtimeMs, ctimeMs, dev, ino)`, and evicted LRU. While a
+   * cold response streams, up to `maxEntrySize` compressed bytes are buffered transiently
+   * outside `maxSize` until completion, and concurrent cold misses compress independently.
+   *
+   * @default false
+   */
+  compressCache?: boolean | { maxSize?: number; maxEntrySize?: number };
 
   /**
    * Emit a `Last-Modified` header from the file's modification time, and answer an
@@ -176,6 +190,18 @@ const COMPRESS_MIN_SIZE = 1024;
 // Past this, serve the bytes as-is and let a build step precompress them.
 const COMPRESS_MAX_SIZE = 10 * 1024 * 1024;
 
+const DEFAULT_COMPRESS_CACHE_MAX_SIZE = 64 * 1024 * 1024;
+const DEFAULT_COMPRESS_CACHE_MAX_ENTRY_SIZE = 2 * 1024 * 1024;
+
+type CachedCompressedEntry = {
+  body: Buffer;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  dev: number;
+  ino: number;
+};
+
 const COMPRESSORS: Record<string, (sizeHint: number) => Transform> = {
   br: (sizeHint) =>
     createBrotliCompress({
@@ -250,7 +276,15 @@ const asPrefix = (path: string): string => (path.endsWith(sep) ? path : path + s
 // cannot block this way: the `?? 0` leaves plain `O_RDONLY` there.
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 
-type ServableFile = { handle: FileHandle; size: number; mtimeMs: number };
+type ServableFile = {
+  handle: FileHandle;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  realPath: string;
+  dev: number;
+  ino: number;
+};
 
 // An encoding this middleware can answer with: by serving a precompressed variant
 // beside the file (`ext`), by encoding on the fly (`compressor`), or either.
@@ -270,6 +304,70 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
   const dotfiles = options.dotfiles ?? DEFAULT_DOTFILES;
   const allowAllDots = dotfiles === true;
   const allowedDots = new Set(Array.isArray(dotfiles) ? dotfiles : []);
+
+  const positiveFiniteOr = (value: number | undefined, fallback: number): number =>
+    value === undefined ? fallback : Number.isFinite(value) && value > 0 ? value : 0;
+  const compressCacheOpt = options.compressCache;
+  const cacheMaxSize = compressCacheOpt
+    ? positiveFiniteOr(
+        typeof compressCacheOpt === "object" ? compressCacheOpt.maxSize : undefined,
+        DEFAULT_COMPRESS_CACHE_MAX_SIZE,
+      )
+    : 0;
+  const cacheMaxEntrySize = compressCacheOpt
+    ? positiveFiniteOr(
+        typeof compressCacheOpt === "object" ? compressCacheOpt.maxEntrySize : undefined,
+        DEFAULT_COMPRESS_CACHE_MAX_ENTRY_SIZE,
+      )
+    : 0;
+  const cacheEntryBudget = Math.min(cacheMaxSize, cacheMaxEntrySize);
+  const compressCache = new Map<string, CachedCompressedEntry>();
+  let compressCacheBytes = 0;
+
+  const deleteCached = (key: string): void => {
+    const existing = compressCache.get(key);
+    if (existing) {
+      compressCache.delete(key);
+      compressCacheBytes -= existing.body.byteLength;
+    }
+  };
+
+  const getFreshCached = (key: string, file: ServableFile): CachedCompressedEntry | undefined => {
+    const entry = compressCache.get(key);
+    if (!entry) {
+      return undefined;
+    }
+    if (
+      entry.size !== file.size ||
+      entry.mtimeMs !== file.mtimeMs ||
+      entry.ctimeMs !== file.ctimeMs ||
+      entry.dev !== file.dev ||
+      entry.ino !== file.ino
+    ) {
+      deleteCached(key);
+      return undefined;
+    }
+    // Refresh recency for LRU eviction.
+    compressCache.delete(key);
+    compressCache.set(key, entry);
+    return entry;
+  };
+
+  const setCached = (key: string, entry: CachedCompressedEntry): void => {
+    if (entry.body.byteLength > cacheEntryBudget) {
+      return;
+    }
+    deleteCached(key);
+    while (compressCacheBytes + entry.body.byteLength > cacheMaxSize && compressCache.size > 0) {
+      const oldestKey = compressCache.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      deleteCached(oldestKey);
+    }
+    compressCache.set(key, entry);
+    compressCacheBytes += entry.body.byteLength;
+  };
 
   // Deny paths with a non-allow-listed dot segment. Matching is by exact
   // segment, so allowing `.well-known` exposes neither `.well-known-backup`
@@ -351,7 +449,15 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
         if (realPath.startsWith(root) && !isDeniedDotPath(realPath.slice(root.length))) {
           const realStat = await stat(realPath).catch(() => null);
           if (realStat && realStat.ino === fileStat.ino && realStat.dev === fileStat.dev) {
-            return { handle, size: fileStat.size, mtimeMs: fileStat.mtimeMs };
+            return {
+              handle,
+              size: fileStat.size,
+              mtimeMs: fileStat.mtimeMs,
+              ctimeMs: fileStat.ctimeMs,
+              realPath,
+              dev: fileStat.dev,
+              ino: fileStat.ino,
+            };
           }
         }
       }
@@ -666,12 +772,22 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
           // fall through to the full 200 below.
         }
       }
+      const cacheKey =
+        cacheEntryBudget > 0 && compressor && encoding ? `${file.realPath}\0${encoding}` : "";
+      const cached = cacheKey ? getFreshCached(cacheKey, file) : undefined;
+      if (cached) {
+        headers["Content-Length"] = cached.body.byteLength.toString();
+      }
       if (req.method === "HEAD") {
         // Node discards a HEAD body at the http layer, so skip the read — and
         // with it the compression a GET would pay for. The headers still
         // describe what GET would send, chunked encoding included.
         await file.handle.close().catch(() => {});
         return new FastResponse(null, { headers });
+      }
+      if (cached) {
+        await file.handle.close().catch(() => {});
+        return new FastResponse(cached.body as unknown as ResponseBody, { headers });
       }
       // The stream closes the handle when it ends or errors (`autoClose`).
       const stream = file.handle.createReadStream();
@@ -685,8 +801,54 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
       // and destroy the streams, which surfaces to the client as a truncated
       // body — the response headers are long gone by then.
       const encoded = compressor(file.size);
-      pipeline(stream, encoded, () => {});
-      return new FastResponse(encoded as any, { headers });
+      if (!cacheKey) {
+        pipeline(stream, encoded, () => {});
+        return new FastResponse(encoded as any, { headers });
+      }
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let cacheable = true;
+      let completed = false;
+
+      const tap = new Transform({
+        transform(chunk: Buffer, _encoding, cb) {
+          if (cacheable) {
+            totalBytes += chunk.byteLength;
+            if (totalBytes <= cacheEntryBudget) {
+              chunks.push(chunk);
+            } else {
+              cacheable = false;
+              chunks.length = 0;
+            }
+          }
+          cb(null, chunk);
+        },
+        flush(cb) {
+          completed = true;
+          cb();
+        },
+      });
+      pipeline(stream, encoded, tap, (err) => {
+        if (!err && completed && cacheable) {
+          const body = Buffer.allocUnsafeSlow(totalBytes);
+          let offset = 0;
+          for (const chunk of chunks) {
+            chunk.copy(body, offset);
+            offset += chunk.byteLength;
+          }
+          setCached(cacheKey, {
+            body,
+            size: file.size,
+            mtimeMs: file.mtimeMs,
+            ctimeMs: file.ctimeMs,
+            dev: file.dev,
+            ino: file.ino,
+          });
+        }
+        chunks.length = 0;
+      });
+      // Convert `tap` to a Web ReadableStream so `res.body.cancel()` before reading tears down `pipeline` immediately.
+      return new FastResponse(Readable.toWeb(tap) as unknown as ResponseBody, { headers });
     }
     return next();
   };
