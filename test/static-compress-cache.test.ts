@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
@@ -201,6 +201,32 @@ describe("staticMiddleware compressCache", () => {
     );
     expect(refreshed.headers.get("content-length")).toBe(null);
     expect(await decodeResponse(refreshed)).toBe(UPDATED_PAYLOAD);
+
+    // Same-length, mtime-preserving rewrite still invalidates via ctimeMs.
+    const sameLenWarm = await track(
+      handler(
+        req("/mutable.js", { headers: { "accept-encoding": "br" } }),
+        notFound,
+      ) as Promise<Response>,
+    );
+    expect(sameLenWarm.headers.get("content-length")).not.toBe(null);
+    await decodeResponse(sameLenWarm);
+
+    const beforeStat = await stat(file);
+    await new Promise((r) => setTimeout(r, 25));
+    const SAME_LEN_REWRITE = `/* ${"changed-static-payload".padEnd("updated-static-payload;".length, ";").repeat(256)} */\n`;
+    expect(SAME_LEN_REWRITE.length).toBe(UPDATED_PAYLOAD.length);
+    await writeFile(file, SAME_LEN_REWRITE);
+    await utimes(file, beforeStat.atime, beforeStat.mtime);
+
+    const ctimeMiss = await track(
+      handler(
+        req("/mutable.js", { headers: { "accept-encoding": "br" } }),
+        notFound,
+      ) as Promise<Response>,
+    );
+    expect(ctimeMiss.headers.get("content-length")).toBe(null);
+    expect(await decodeResponse(ctimeMiss)).toBe(SAME_LEN_REWRITE);
   });
 
   test("respects maxEntrySize and LRU maxSize eviction bounds", async () => {
