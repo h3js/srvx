@@ -153,9 +153,7 @@ describe("node adapter malformed responses (#290)", () => {
   test("toNodeHandler answers 500 for an unserializable response", async () => {
     const captured = captureProcessErrors("unhandledRejection");
 
-    const server = createServer(
-      toNodeHandler(() => new FastResponse("x", { status: 99 })),
-    );
+    const server = createServer(toNodeHandler(() => new FastResponse("x", { status: 99 })));
     // Intentional failure: silence the adapter's diagnostic for this test.
     const consoleError = console.error;
     console.error = () => {};
