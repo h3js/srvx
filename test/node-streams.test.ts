@@ -796,6 +796,27 @@ describe("sendNodeResponse node readable bodies", () => {
         });
       });
 
+      test("source without readableEnded closing before the response finishes", async () => {
+        // readable-stream@3 has no `readableEnded` and, with `autoDestroy`,
+        // closes right after `end` — before a flow-controlled response flushes.
+        const chunk = "x".repeat(64 * 1024);
+        let sent!: Promise<void>;
+        const handler: Handler = (res) => {
+          let reads = 0;
+          const stream = new Readable({
+            read() {
+              this.push(++reads <= 8 ? chunk : null);
+            },
+          });
+          Object.defineProperty(stream, "readableEnded", { value: undefined });
+          sent = sendNodeResponse(res, new FastResponse(stream as unknown as BodyInit));
+        };
+        await withServer(proto, handler, async (port) => {
+          expect((await send(proto, port)).length).toBe(chunk.length * 8);
+          expect(await settles(sent)).toBe(true);
+        });
+      });
+
       test("source error after the head destroys the response and settles", async () => {
         let before!: Record<string | symbol, number>;
         let stream!: Readable;

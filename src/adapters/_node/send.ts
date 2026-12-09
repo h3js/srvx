@@ -354,11 +354,13 @@ function pipeBody(
       resolve();
     }
     // The source listeners stay until the source closes, so an error from its
-    // teardown is still handled after the response is done.
+    // teardown is still handled after the response is done. A response that
+    // `pipe()` already ended is still flushing, not cut short: streams without
+    // `readableEnded` (readable-stream@3) can close before it emits `finish`.
     function onSourceClose() {
       stream.off("error", onPipeDone);
       stream.off("close", onSourceClose);
-      if (!pipeDone && !stream.readableEnded) {
+      if (!pipeDone && !stream.readableEnded && !nodeRes.writableEnded) {
         nodeRes.destroy();
         onPipeDone();
       }
