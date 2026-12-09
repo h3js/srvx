@@ -857,6 +857,27 @@ describe("staticMiddleware", () => {
       },
     );
 
+    test("reads an asctime If-Unmodified-Since as GMT", async () => {
+      // "Thu, 01 Jan 1970 00:00:00 GMT" -> "Thu Jan  1 00:00:00 1970"
+      const lastModified = (await fetchStatic("/app.js")).headers.get("last-modified")!;
+      const [day, date, month, year, time] = lastModified.split(" ");
+      const asctime = `${day!.slice(0, 3)} ${month} ${String(Number(date)).padStart(2)} ${time} ${year}`;
+      // East of UTC, a local-time parse would read the date as hours earlier.
+      const tz = process.env.TZ;
+      process.env.TZ = "Asia/Tokyo";
+      try {
+        const res = await fetchStatic(
+          "/app.js",
+          {},
+          { headers: { "if-unmodified-since": asctime } },
+        );
+        expect(res.status).toBe(200);
+      } finally {
+        if (tz === undefined) delete process.env.TZ;
+        else process.env.TZ = tz;
+      }
+    });
+
     test("If-Match presence suppresses If-Unmodified-Since", async () => {
       const res = await fetchStatic(
         "/app.js",
