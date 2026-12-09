@@ -201,7 +201,7 @@ describe("adapters", () => {
       const { pathname } = new URL(request.url);
       return new Response(pathname, { headers: { "content-length": String(pathname.length) } });
     };
-    const nodeHandler = toNodeHandler(webHandler) as NodeHttp1Handler;
+    const nodeHandler = toNodeHandler(webHandler);
     const guard = (_req: unknown, res: NodeServerResponse) => {
       res.statusCode = 401;
       res.end();
