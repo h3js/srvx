@@ -49,7 +49,7 @@ export const gracefulShutdownPlugin: ServerPlugin = (server) => {
 
     // Force close with second Ctrl+C
     // CLIs might trigger multiple SIGINTs, so we delay the listener registration
-    setTimeout(() => {
+    const forceCloseTimer = setTimeout(() => {
       globalThis.process.once("SIGINT", forceClose);
     }, 100);
 
@@ -63,11 +63,18 @@ export const gracefulShutdownPlugin: ServerPlugin = (server) => {
           `\rStopping server gracefully (${remaining}s)... Press ${c.bold("Ctrl+C")} again to force close.`,
         ),
       );
+      let tick: ReturnType<typeof setTimeout> | undefined;
       const closed = await Promise.race([
         closePromise.then(() => true),
-        new Promise<false>((r) => setTimeout(() => r(false), 1000)),
+        new Promise<false>((r) => {
+          tick = setTimeout(() => r(false), 1000);
+        }),
       ]);
       if (closed) {
+        // Both timers can still be pending when the close wins: leaving either
+        // one alive keeps the event loop (and the process) alive until it fires.
+        clearTimeout(tick);
+        clearTimeout(forceCloseTimer);
         w("\x1b[2K\r" + c.green("Server closed successfully.\n"));
         isClosed = true;
         return;
