@@ -144,13 +144,17 @@ export function addTests(opts: {
     expect(response.status).toBe(200);
     await expect(response.text()).rejects.toThrow("aborted");
 
-    // Node.js http1 variant needs a bit of time to process the abort
-    if (opts.runtime === "node") {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+    // The Node adapter (Node, Deno node-compat) records the abort asynchronously
+    // after the client side has already rejected, so poll for it briefly.
+    const findAbort = async () => {
+      const aborts = await fetch(url("/abort-log")).then((res) => res.json());
+      return aborts.find((a: any) => a.request === "GET /abort");
+    };
+    let abort = await findAbort();
+    for (let i = 0; !abort && isNodeAdapter && i < 20; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      abort = await findAbort();
     }
-
-    const aborts = await fetch(url("/abort-log")).then((res) => res.json());
-    const abort = aborts.find((a: any) => a.request === "GET /abort");
     expect(abort).toBeDefined();
     expect(abort.reason).toMatch(/AbortError:|aborted/);
   });
