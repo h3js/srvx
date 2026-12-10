@@ -317,16 +317,22 @@ export function addTests(opts: {
       expect(await response.text()).toBe("cloned");
     });
 
-    test.skipIf(!opts.fastResponse)("clone response with Node.js pipe-style body", async () => {
-      // Regression test: clone() should not break responses with Node.js-specific bodies
-      // See: https://github.com/unjs/h3/issues/1278
-      // This test only works with FastResponse (NodeResponse) since native Response
-      // cannot handle Node.js pipe-style bodies.
-      const response = await fetch(url("/clone-node-stream"));
-      expect(response.status).toBe(200);
-      const text = await response.text();
-      expect(text).toBe("streamed-content");
-    });
+    // Regression test: clone() should not break responses with Node.js-specific bodies
+    // See: https://github.com/unjs/h3/issues/1278
+    // This test only works with FastResponse (NodeResponse) since native Response
+    // cannot handle Node.js pipe-style bodies.
+    // Skipped on Deno node-compat: on Deno 2.9.x the client fetch fails with
+    // "connection closed before message completed" (passes on 2.7.12 and Node).
+    // Re-enable once Deno fixes it.
+    test.skipIf(!opts.fastResponse || opts.runtime === "deno-node-compat")(
+      "clone response with Node.js pipe-style body",
+      async () => {
+        const response = await fetch(url("/clone-node-stream"));
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).toBe("streamed-content");
+      },
+    );
   });
 
   // Skipped on Bun: `util.inspect(new Headers())` prints `Headers {}` without
