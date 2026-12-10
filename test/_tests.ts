@@ -144,13 +144,17 @@ export function addTests(opts: {
     expect(response.status).toBe(200);
     await expect(response.text()).rejects.toThrow("aborted");
 
-    // Node.js http1 variant needs a bit of time to process the abort
-    if (opts.runtime === "node") {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+    // The Node adapter (Node, Deno node-compat) records the abort asynchronously
+    // after the client side has already rejected, so poll for it briefly.
+    const findAbort = async () => {
+      const aborts = await fetch(url("/abort-log")).then((res) => res.json());
+      return aborts.find((a: any) => a.request === "GET /abort");
+    };
+    let abort = await findAbort();
+    for (let i = 0; !abort && isNodeAdapter && i < 20; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      abort = await findAbort();
     }
-
-    const aborts = await fetch(url("/abort-log")).then((res) => res.json());
-    const abort = aborts.find((a: any) => a.request === "GET /abort");
     expect(abort).toBeDefined();
     expect(abort.reason).toMatch(/AbortError:|aborted/);
   });
@@ -317,16 +321,22 @@ export function addTests(opts: {
       expect(await response.text()).toBe("cloned");
     });
 
-    test.skipIf(!opts.fastResponse)("clone response with Node.js pipe-style body", async () => {
-      // Regression test: clone() should not break responses with Node.js-specific bodies
-      // See: https://github.com/unjs/h3/issues/1278
-      // This test only works with FastResponse (NodeResponse) since native Response
-      // cannot handle Node.js pipe-style bodies.
-      const response = await fetch(url("/clone-node-stream"));
-      expect(response.status).toBe(200);
-      const text = await response.text();
-      expect(text).toBe("streamed-content");
-    });
+    // Regression test: clone() should not break responses with Node.js-specific bodies
+    // See: https://github.com/unjs/h3/issues/1278
+    // This test only works with FastResponse (NodeResponse) since native Response
+    // cannot handle Node.js pipe-style bodies.
+    // Skipped on Deno node-compat: on Deno 2.9.x the client fetch fails with
+    // "connection closed before message completed" (passes on 2.7.12 and Node).
+    // Re-enable once Deno fixes it.
+    test.skipIf(!opts.fastResponse || opts.runtime === "deno-node-compat")(
+      "clone response with Node.js pipe-style body",
+      async () => {
+        const response = await fetch(url("/clone-node-stream"));
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).toBe("streamed-content");
+      },
+    );
   });
 
   // Skipped on Bun: `util.inspect(new Headers())` prints `Headers {}` without
