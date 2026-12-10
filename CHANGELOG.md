@@ -1,5 +1,67 @@
 # Changelog
 
+## v1.0.9
+
+[compare changes](https://github.com/h3js/srvx/compare/v1.0.8...v1.0.9)
+
+### 🔥 Performance
+
+- **node:** Read request bodies directly for arrayBuffer/bytes/blob ([#356](https://github.com/h3js/srvx/pull/356))
+- **node:** Send buffered bodies with a single end() call ([#357](https://github.com/h3js/srvx/pull/357))
+
+### 🩹 Fixes
+
+- **node:** Skip sending when the response has already ended ([#342](https://github.com/h3js/srvx/pull/342))
+- **node:** Keep the status of a response used as `FastResponse` init ([#344](https://github.com/h3js/srvx/pull/344))
+- **aws-lambda:** ALB event support ([#348](https://github.com/h3js/srvx/pull/348))
+- **node:** Reject request targets with a raw backslash in the path ([#350](https://github.com/h3js/srvx/pull/350))
+- Treat hosts the URL parser rejects as invalid ([#353](https://github.com/h3js/srvx/pull/353))
+- **node:** Combine repeated http2 request header values ([#354](https://github.com/h3js/srvx/pull/354))
+- **static:** Only serve files at their canonical path ([#351](https://github.com/h3js/srvx/pull/351))
+- **node:** Don't send a derived content-length for null-body statuses ([#352](https://github.com/h3js/srvx/pull/352))
+- **static:** Markdown MIME, case-insensitive extensions and `q`, decode reserved filename chars ([#358](https://github.com/h3js/srvx/pull/358))
+- **url:** Normalize dot segments and path-set chars in FastURL origin-form strings ([#359](https://github.com/h3js/srvx/pull/359))
+- **node:** Reject request targets with dot segments in the path ([#361](https://github.com/h3js/srvx/pull/361))
+- **body-limit:** Keep the request content type for body reads ([#370](https://github.com/h3js/srvx/pull/370))
+- **static:** Honor If-Match and If-Unmodified-Since ([#366](https://github.com/h3js/srvx/pull/366))
+- **node:** Avoid excess `close` listeners when piping node streams ([#373](https://github.com/h3js/srvx/pull/373))
+- **static:** Close cancelled responses' files on Bun and read them directly ([#372](https://github.com/h3js/srvx/pull/372))
+
+### 💅 Refactors
+
+- **node:** Share body disposal between HEAD and already-ended paths ([e0b22ef](https://github.com/h3js/srvx/commit/e0b22ef))
+
+### 🌊 Types
+
+- Make `toNodeHandler()` assignable to http1 and http2 servers ([#368](https://github.com/h3js/srvx/pull/368))
+
+### 🏡 Chore
+
+- Update deps ([741fe71](https://github.com/h3js/srvx/commit/741fe71))
+
+### ✅ Tests
+
+- Enable `response stream error` test under http2 ([#345](https://github.com/h3js/srvx/pull/345))
+- **node:** Cover request.signal abort on http2 stream reset ([#349](https://github.com/h3js/srvx/pull/349))
+- **cli:** Check readiness through TCP connections ([#326](https://github.com/h3js/srvx/pull/326))
+
+### 🤖 CI
+
+- Bump pinned deno to 2.9.9 ([#379](https://github.com/h3js/srvx/pull/379))
+
+### ❤️ Contributors
+
+- Pi0x <x@pi0.io>
+- Pooya Parsa ([@pi0](https://github.com/pi0))
+- Mansur Akhmadi <mansurakhmadi@gmail.com>
+- Daniel Roe ([@danielroe](https://github.com/danielroe))
+- Akinfenwa Obaseyi ([@obaseyi2](https://github.com/obaseyi2))
+- Peter <peter.placzek1996@gmail.com>
+- Max <maximogarciamtnez@gmail.com>
+- Éverton Toffanetto <evertondgn@hotmail.com>
+- Parsa J ([@parsajiravand](https://github.com/parsajiravand))
+- Roman Claudiu (ClaW) ([@RClaudiuM](https://github.com/RClaudiuM))
+
 ## v1.0.8
 
 [compare changes](https://github.com/h3js/srvx/compare/v1.0.7...v1.0.8)
