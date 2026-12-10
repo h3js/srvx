@@ -912,32 +912,37 @@ describe("sendNodeResponse node readable bodies", () => {
     });
   });
 
-  test("source closing before its end destroys the response and settles", async () => {
-    let stream!: Readable;
-    let sent!: Promise<void>;
-    let res!: NodeServerResponse;
-    const handler: Handler = (_res) => {
-      res = _res;
-      let reads = 0;
-      stream = new Readable({
-        read() {
-          if (++reads === 1) {
-            this.push("x".repeat(1024));
-          } else {
-            setImmediate(() => this.destroy());
-          }
-        },
+  for (const proto of ["http/1.1", "http/2"] as const) {
+    test(`source closing before its end destroys the response and settles (${proto})`, async () => {
+      let stream!: Readable;
+      let sent!: Promise<void>;
+      let res!: NodeServerResponse;
+      const handler: Handler = (_res) => {
+        res = _res;
+        let reads = 0;
+        stream = new Readable({
+          read() {
+            if (++reads === 1) {
+              this.push("x".repeat(1024));
+            } else {
+              setImmediate(() => this.destroy());
+            }
+          },
+        });
+        sent = sendNodeResponse(res, new FastResponse(stream as unknown as BodyInit));
+      };
+      await withServer(proto, handler, async (port) => {
+        // A truncated body must not look complete (HTTP/2 must reset the stream).
+        expect(await send(proto, port)).not.toBe("x".repeat(1024));
+        expect(await settles(sent)).toBe(true);
+        const destroyed =
+          proto === "http/2" ? (res as http2.Http2ServerResponse).stream.destroyed : res.destroyed;
+        expect(destroyed).toBe(true);
+        expect(res.writableFinished).toBe(false);
+        expect(listenerCounts(stream)).toEqual({});
       });
-      sent = sendNodeResponse(res, new FastResponse(stream as unknown as BodyInit));
-    };
-    await withServer("http/1.1", handler, async (port) => {
-      expect(await send("http/1.1", port)).not.toBe("x".repeat(1024));
-      expect(await settles(sent)).toBe(true);
-      expect(res.destroyed).toBe(true);
-      expect(res.writableFinished).toBe(false);
-      expect(listenerCounts(stream)).toEqual({});
     });
-  });
+  }
 
   test("source failing to destroy after its end does not throw", async () => {
     let stream!: Readable;

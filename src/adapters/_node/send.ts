@@ -361,8 +361,9 @@ function pipeBody(
       stream.off("error", onPipeDone);
       stream.off("close", onSourceClose);
       if (!pipeDone && !stream.readableEnded && !nodeRes.writableEnded) {
-        nodeRes.destroy();
-        onPipeDone();
+        // With an error: HTTP/2 would otherwise end the stream cleanly
+        // (NO_ERROR), passing the truncated body off as complete.
+        onPipeDone(new Error("Premature close"));
       }
     }
     // An ended stream with nothing buffered emits 'end' without 'readable'.
