@@ -138,7 +138,9 @@ export function limitRequestBody<T extends Request>(
         // unbounded body (the pre-proxy rebuild tee'd the limited stream, so
         // `clone()` stayed limited). Cloning after the body has been routed
         // through `limited` throws, matching native `Request.clone()` semantics.
-        return () => limitRequestBody(target.clone() as T, maxRequestBodySize, options);
+        // `createError` (not `options`) so the clone, a plain `Request`, still
+        // notifies the original's adapter on overflow (see `withLimitHook()`).
+        return () => limitRequestBody(target.clone() as T, maxRequestBodySize, { createError });
       }
       // Read from the original with `target` as the receiver (never the proxy):
       // `ServerRequest` getters and native `Request` methods reach for internal

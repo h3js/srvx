@@ -626,6 +626,76 @@ describe("node: maxRequestBodySize with a body the handler never reads", () => {
   });
 });
 
+describe("node: body read through other paths", () => {
+  test.concurrent("maxRequestBodySize: a chunked body read after the response was returned is intact", async ({
+    onTestFinished,
+  }) => {
+    const server = serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      silent: true,
+      gracefulShutdown: false,
+      maxRequestBodySize: LIMIT,
+      fetch: (request) =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              await delay(50);
+              const text = await request.text().catch((error) => `error: ${error}`);
+              controller.enqueue(new TextEncoder().encode(`body=${text};`));
+              controller.close();
+            },
+          }),
+        ),
+    });
+    onTestFinished(() => server.close(true));
+    await server.ready();
+    const client = connect((server.node!.server!.address() as net.AddressInfo).port);
+    await client.write(requestHead("chunked") + "5\r\nhello\r\n");
+    await delay(10);
+    await client.write("5\r\nworld\r\n0\r\n\r\n");
+    let raw = "";
+    client.socket.on("data", (data) => (raw += data.toString("latin1")));
+    await within(
+      (async () => {
+        while (!raw.includes(";")) await delay(5);
+      })(),
+      GUARD_MS,
+      "response body",
+    );
+    client.socket.destroy();
+    expect(raw).toContain("body=helloworld;");
+  });
+
+  test.concurrent("limitRequestBody: a clone going over the limit closes the connection", async ({
+    onTestFinished,
+  }) => {
+    const server = serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      silent: true,
+      gracefulShutdown: false,
+      fetch: (request) =>
+        limitRequestBody(request, LIMIT)
+          .clone()
+          .text()
+          .then(
+            () => new Response("ok"),
+            () => new Response("too large", { status: 413 }),
+          ),
+    });
+    onTestFinished(() => server.close(true));
+    await server.ready();
+    const client = connect((server.node!.server!.address() as net.AddressInfo).port);
+    await sendUntilResponse(client, "chunked");
+    const [res] = client.responses();
+    expect(res.status).toBe(413);
+    expect(res.headers.connection).toBe("close");
+    await within(client.ended, GUARD_MS, "server closing the connection");
+    client.socket.destroy();
+  });
+});
+
 describe.skipIf(!!globalThis.Deno || !!globalThis.Bun)(
   "node: stream after a body-limit 413 (HTTP/2)",
   async () => {

@@ -187,7 +187,7 @@ function lingeringClose(socket: Socket): void {
  * - With `maxRequestBodySize` set, a body the handler never read: Node reads such
  *   a body to the end after the response to keep the connection alive, whatever
  *   its size. A declared `Content-Length` over the limit is handled like a read
- *   that went over it; a chunked body is counted while it is drained. (HTTP/2
+ *   that went over it; a chunked body is counted while Node drains it. (HTTP/2
  *   needs nothing: Node already resets a stream whose body was not read.)
  */
 export function settleRequestBody(
@@ -199,18 +199,8 @@ export function settleRequestBody(
   if ((req as any)[kLingering]) {
     return decideClose(req, res, now);
   }
-  // No limit; fully arrived; HTTP/2; or being (or already) read by someone. A
-  // paused stream alone (`readableFlowing === false`) is not a reader: a host
-  // server may pause it before handing it over.
-  if (
-    maxRequestBodySize === undefined ||
-    req.complete ||
-    req.destroyed ||
-    "stream" in req ||
-    req.readableDidRead ||
-    req.listenerCount("data") > 0 ||
-    req.listenerCount("readable") > 0
-  ) {
+  // No limit; HTTP/2; fully arrived; or being (or already) read by someone.
+  if (maxRequestBodySize === undefined || "stream" in req || isSettled(req)) {
     return;
   }
   const contentLength = req.headers["content-length"];
@@ -224,22 +214,46 @@ export function settleRequestBody(
   if (req.headers["transfer-encoding"] === undefined) {
     return; // No body.
   }
-  let size = 0;
-  const cleanup = () => {
-    req.off("data", onData);
-    req.off("end", cleanup);
-    req.off("close", cleanup);
-  };
-  const onData = (chunk: Buffer) => {
-    size += chunk.byteLength;
-    if (size > maxRequestBodySize) {
-      cleanup();
-      req.pause();
-      onBodyLimitExceeded(req, res);
+  // Counted from when the response is sent, not before: until then the handler
+  // may still read the body itself (a streaming response that reads it late).
+  // Prepended, to run before Node's own `finish` handler (`resOnFinish`): that
+  // one dumps an unread body, which the parser then drops without any `data`.
+  res.prependOnceListener("finish", () => {
+    if ((req as any)[kLingering] || isSettled(req)) {
+      return;
     }
-  };
-  req.on("data", onData).once("end", cleanup).once("close", cleanup);
-  req.resume(); // In case the host paused it.
+    let size = 0;
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", cleanup);
+      req.off("close", cleanup);
+    };
+    const onData = (chunk: Buffer) => {
+      size += chunk.byteLength;
+      if (size > maxRequestBodySize) {
+        cleanup();
+        req.pause();
+        onBodyLimitExceeded(req, res);
+      }
+    };
+    req.on("data", onData).once("end", cleanup).once("close", cleanup);
+    req.resume(); // In case the host paused it.
+  });
+}
+
+/**
+ * Whether the body has fully arrived or is being (or was already) read by
+ * someone. A paused stream alone (`readableFlowing === false`) is not a reader:
+ * a host server may pause it before handing it over.
+ */
+function isSettled(req: NodeServerRequest): boolean {
+  return (
+    req.complete ||
+    req.destroyed ||
+    req.readableDidRead ||
+    req.listenerCount("data") > 0 ||
+    req.listenerCount("readable") > 0
+  );
 }
 
 function decideClose(
