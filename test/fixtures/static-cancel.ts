@@ -35,6 +35,7 @@ for (let i = 0, seed = 1; i < letters.length; i++) {
 }
 await writeFile(join(dir, "big.txt"), letters);
 await writeFile(join(dir, "big.bin"), new Uint8Array(4 * 1024 * 1024));
+await writeFile(join(dir, "empty.bin"), "");
 
 const requests = [
   "GET /big.bin HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -75,9 +76,20 @@ try {
       const full = await fetch(`${base}/big.bin`);
       const range = await fetch(`${base}/big.bin`, { headers: { Range: "bytes=10-19" } });
       const gzip = await fetch(`${base}/big.txt`, { headers: { "Accept-Encoding": "gzip" } });
+      // Uncompressed bodies are read in 256 KiB chunks on Bun: check the bytes
+      // across a chunk boundary, and a file with none.
+      const text = await fetch(`${base}/big.txt`, { headers: { "Accept-Encoding": "identity" } });
+      const middle = await fetch(`${base}/big.txt`, {
+        headers: { "Accept-Encoding": "identity", Range: "bytes=262000-263999" },
+      });
+      const empty = await fetch(`${base}/empty.bin`);
       const checks = [
         full.status === 200 && (await full.arrayBuffer()).byteLength === 4 * 1024 * 1024,
         range.status === 206 && (await range.arrayBuffer()).byteLength === 10,
+        text.status === 200 && Buffer.from(await text.arrayBuffer()).equals(letters),
+        middle.status === 206 &&
+          Buffer.from(await middle.arrayBuffer()).equals(letters.subarray(262_000, 264_000)),
+        empty.status === 200 && (await empty.arrayBuffer()).byteLength === 0,
         gzip.headers.get("content-encoding") === "gzip" &&
           (await gzip.text()).length === 4 * 1024 * 1024,
       ];

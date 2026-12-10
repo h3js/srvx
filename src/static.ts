@@ -240,10 +240,63 @@ const ALIASED_NAME_RE = new RegExp(
 // On Bun, `FastResponse` is the native `Response`, which reads a Node stream body
 // through its own wrapper: cancelling the response (the client hung up) never
 // destroys the stream, so its `FileHandle` is left to GC, which Bun treats as a
-// fatal error. `Readable.toWeb()` destroys the source when its web stream is
-// cancelled. Other runtimes keep the Node stream (srvx's `NodeResponse` pipes
-// it directly).
-const toBody = (stream: Readable): any => ("Bun" in globalThis ? Readable.toWeb(stream) : stream);
+// fatal error. Bun gets a web stream whose `cancel()` closes the file instead.
+// Other runtimes keep the Node stream (srvx's `NodeResponse` pipes it directly).
+const isBun = "Bun" in globalThis;
+
+// `Readable.toWeb()` destroys the source when its web stream is cancelled.
+const toBody = (stream: Readable): any => (isBun ? Readable.toWeb(stream) : stream);
+
+// The bytes of an open file of `size` bytes, or only its inclusive `range`. On
+// Bun the handle is read straight into a web stream, which skips the Node stream
+// machinery (faster there than both the Node stream and `Readable.toWeb()`).
+// The body owns the handle: it is closed at the end, on a read error and on
+// cancel.
+const FILE_CHUNK_SIZE = 256 * 1024;
+const fileBody = (
+  handle: FileHandle,
+  size: number,
+  range?: { start: number; end: number },
+): any => {
+  if (!isBun) {
+    // Node's `end` is inclusive, matching the byte range's own bounds. The
+    // stream closes the handle when it ends or errors (`autoClose`).
+    return handle.createReadStream(range);
+  }
+  const end = range ? range.end : size - 1;
+  let position = range ? range.start : 0;
+  const close = () => handle.close().catch(() => {});
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const length = Math.min(FILE_CHUNK_SIZE, end - position + 1);
+        let bytesRead = 0;
+        let chunk: Buffer | undefined;
+        if (length > 0) {
+          try {
+            chunk = Buffer.allocUnsafeSlow(length);
+            bytesRead = (await handle.read(chunk, 0, length, position)).bytesRead;
+          } catch (error) {
+            await close();
+            throw error;
+          }
+        }
+        // `bytesRead === 0` before `end`: the file shrank; end the body short,
+        // as a Node read stream does.
+        if (bytesRead > 0) {
+          position += bytesRead;
+          controller.enqueue(bytesRead === length ? chunk! : chunk!.subarray(0, bytesRead));
+        }
+        if (bytesRead === 0 || position > end) {
+          await close();
+          controller.close();
+        }
+      },
+      cancel: close,
+    },
+    { highWaterMark: 0 },
+  );
+};
 
 // Append `sep` so prefix checks only match at a segment boundary (`/srv/www`
 // must not also match `/srv/www-backup`). Roots already end with `sep`.
@@ -659,9 +712,7 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
             });
           }
           if (parsed) {
-            // Node's `end` is inclusive, matching the byte range's own bounds.
-            const stream = file.handle.createReadStream({ start: parsed.start, end: parsed.end });
-            return new FastResponse(toBody(stream), {
+            return new FastResponse(fileBody(file.handle, file.size, parsed), {
               status: 206,
               headers: {
                 ...headers,
@@ -681,11 +732,11 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
         await file.handle.close().catch(() => {});
         return new FastResponse(null, { headers });
       }
+      if (!compressor) {
+        return new FastResponse(fileBody(file.handle, file.size), { headers });
+      }
       // The stream closes the handle when it ends or errors (`autoClose`).
       const stream = file.handle.createReadStream();
-      if (!compressor) {
-        return new FastResponse(toBody(stream), { headers });
-      }
       // `pipeline` rather than `stream.pipe(encoded)`: `pipe` leaves the source
       // running if the destination errors or is destroyed, so a client that
       // disconnects mid-response would strand the fd until GC. `pipeline` tears
