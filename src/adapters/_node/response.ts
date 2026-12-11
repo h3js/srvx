@@ -56,17 +56,15 @@ export function disposeBody(body: unknown): void {
  *
  * It is faster because in most cases it doesn't create a full Response instance.
  */
+type NodeResponseInstance = globalThis.Response & {
+  _toNodeResponse: () => PreparedNodeResponse;
+  /** @internal */
+  _withHeaders: (headers: HeadersInit, nullBody?: boolean) => NodeResponseInstance;
+};
+
 export const NodeResponse: {
-  new (
-    body?: ResponseBody | null,
-    init?: ResponseInit,
-  ): globalThis.Response & {
-    _toNodeResponse: () => PreparedNodeResponse;
-  };
-  json(
-    data: unknown,
-    init?: ResponseInit,
-  ): globalThis.Response & { _toNodeResponse: () => PreparedNodeResponse };
+  new (body?: ResponseBody | null, init?: ResponseInit): NodeResponseInstance;
+  json(data: unknown, init?: ResponseInit): NodeResponseInstance;
 } = /* @__PURE__ */ (() => {
   const NativeResponse = getNativeClass(kNativeResponse, globalThis.Response);
 
@@ -198,6 +196,31 @@ export const NodeResponse: {
       this.#body = undefined;
 
       return this.#response;
+    }
+
+    /**
+     * Returns a copy with the same status and body but new `headers`, without
+     * materializing the native `Response` (which `new Response(res.body, …)`
+     * would do, losing the derived `content-length` and locking the body).
+     *
+     * Lets frameworks merge staged headers (e.g. h3's `prepareResponse`) while
+     * keeping header merge rules on their side. The body moves to the copy: a
+     * string/buffer/Blob body can still be read from this instance, a stream
+     * body can not. With `nullBody`, the copy has no body and the original one
+     * is released (streams are cancelled), e.g. for `HEAD` or a null-body status.
+     *
+     * @internal
+     */
+    _withHeaders(headers: HeadersInit, nullBody?: boolean): NodeResponse {
+      const body = this.#response ? this.#response.body : this.#body;
+      if (nullBody) {
+        disposeBody(body);
+      }
+      return new NodeResponse(nullBody ? null : body, {
+        status: this.status,
+        statusText: this.statusText,
+        headers,
+      });
     }
 
     _toNodeResponse() {
