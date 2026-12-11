@@ -621,7 +621,8 @@ export function patchGlobalRequest(): typeof Request {
     static _srvx = true;
     // @ts-expect-error
     static [Symbol.hasInstance](instance) {
-      if (this === PatchedRequest) {
+      // Compare prototypes, not `this`: a `Proxy` of the class forwards `prototype`.
+      if (this.prototype === PatchedRequest.prototype) {
         return instance instanceof NativeRequest;
       } else {
         return Object.prototype.isPrototypeOf.call(this.prototype, instance);
