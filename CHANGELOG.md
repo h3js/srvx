@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.0.10
+
+[compare changes](https://github.com/h3js/srvx/compare/v1.0.9...v1.0.10)
+
+### 🔥 Performance
+
+- **node:** Add internal `_withHeaders()` to merge headers without materializing the response ([#387](https://github.com/h3js/srvx/pull/387))
+
+### 🩹 Fixes
+
+- **node:** Keep `instanceof` working when global `Response`/`Request` is wrapped in a Proxy ([#384](https://github.com/h3js/srvx/pull/384))
+- Clear shutdown timers once the server has closed ([#381](https://github.com/h3js/srvx/pull/381))
+- **node:** Accept connect-style middleware in `fetchNodeHandler` and `toFetchHandler`, and make the round trip work ([#310](https://github.com/h3js/srvx/pull/310))
+- **node:** Don't consume the request when only `request.body` is accessed ([#386](https://github.com/h3js/srvx/pull/386))
+- Preserve zero and empty response header values in Node and AWS Lambda adapters ([#385](https://github.com/h3js/srvx/pull/385))
+- **node:** Validate `FastResponse` status and statusText at construction ([#388](https://github.com/h3js/srvx/pull/388))
+
+### ❤️ Contributors
+
+- Pi0x <x@pi0.io>
+- Akinfenwa Obaseyi ([@obaseyi2](https://github.com/obaseyi2))
+- Nitedani ([@nitedani](https://github.com/nitedani))
+- Kemalmuderrisoglu <kemalmuderrisoglu@gmail.com>
+
 ## v1.0.9
 
 [compare changes](https://github.com/h3js/srvx/compare/v1.0.8...v1.0.9)
