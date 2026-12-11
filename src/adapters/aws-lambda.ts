@@ -13,7 +13,7 @@ import { errorPlugin } from "../_plugins.ts";
 import {
   awsRequest,
   awsResponseBody,
-  awsResponseHeaders,
+  awsResponseHead,
   awsStreamResponse,
   requestToAwsEvent,
   awsResultToResponse,
@@ -50,10 +50,9 @@ export async function handleLambdaEvent(
   trustProxy?: TrustProxyOption,
 ): Promise<AWSLambdaProxyResult | AWSLambdaProxyResultV2> {
   const request = awsRequest(event, context, trustProxy);
-  const response = await fetchHandler(request);
+  const [response, head] = awsResponseHead(await fetchHandler(request), event);
   return {
-    statusCode: response.status,
-    ...awsResponseHeaders(response, event),
+    ...head,
     ...(await awsResponseBody(response)),
   };
 }

@@ -1940,6 +1940,81 @@ describe("FastResponse keeps the status of a response used as init", () => {
   });
 });
 
+// #340: a malformed status or statusText throws at construction, as native
+// `Response` does, so it surfaces inside the handler (where e.g. h3's `onError`
+// answers it) rather than when an adapter serializes the response.
+describe("FastResponse validates status and statusText at construction", () => {
+  const invalid: [string, ResponseInit][] = [
+    ["status 99", { status: 99 }],
+    ["status 600", { status: 600 }],
+    ["status 0", { status: 0 }],
+    ["status -1", { status: -1 }],
+    ["status NaN", { status: Number.NaN }],
+    ["statusText with CRLF", { statusText: "OK\r\nX-Inj: pwned" }],
+    ["statusText with NUL", { statusText: "a\0b" }],
+    ["statusText with DEL", { statusText: "a\u007Fb" }],
+    ["statusText beyond latin1", { statusText: "a\u0100b" }],
+  ];
+
+  // Parity with the runtime's own `Response`: Bun, unlike Node and Deno, does
+  // not validate `statusText`, so there neither throws.
+  test.each(invalid)("%s throws like native Response", (_, init) => {
+    let nativeError: unknown;
+    try {
+      new Response(null, init);
+    } catch (error) {
+      nativeError = error;
+    }
+    if (nativeError) {
+      expect(() => new FastResponse("x", init)).toThrow(nativeError as Error);
+    } else {
+      expect(() => new FastResponse("x", init)).not.toThrow();
+    }
+  });
+
+  const valid: [string, ResponseInit][] = [
+    ["no init", undefined as unknown as ResponseInit],
+    ["status 200", { status: 200 }],
+    ["status 599", { status: 599 }],
+    ["status as a numeric string", { status: "204" as unknown as number }],
+    ["statusText with tab and obs-text", { statusText: "Caf\u00E9\tOK" }],
+    ["empty statusText", { statusText: "" }],
+  ];
+
+  test.each(valid)("%s is accepted", (_, init) => {
+    expect(() => new Response(null, init)).not.toThrow();
+    expect(() => new FastResponse(null, init)).not.toThrow();
+  });
+
+  // Native `Response` refuses 1xx, but the Node adapter can send it.
+  test("1xx is accepted", () => {
+    expect(new FastResponse(null, { status: 103 }).status).toBe(103);
+  });
+
+  test("the handler's error handling answers it on the Node adapter", async () => {
+    const server = serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      silent: true,
+      fetch: () => {
+        try {
+          return new FastResponse("x", { status: 99 });
+        } catch {
+          return new FastResponse("handled", { status: 500 });
+        }
+      },
+    });
+    await server.ready();
+    try {
+      const res = await fetch(server.url!);
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe("handled");
+    } finally {
+      await server.close(true);
+    }
+  });
+});
+
 // RFC 9110 §8.6: no Content-Length on 1xx/204, and on 304 only the length a 200
 // would have had (never the length of an ignored body). Native `Response` rejects
 // a body on a null-body status; `FastResponse` skips that check, so the body is

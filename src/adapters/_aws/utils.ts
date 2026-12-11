@@ -275,6 +275,27 @@ export function awsEventBody(event: AWSEvent): ResponseBody | undefined {
 
 // Outgoing (Web => AWS)
 
+/**
+ * Status and headers of the Lambda result, with the response to take the body from.
+ *
+ * A response whose headers can't be serialized (e.g. a `FastResponse` with an
+ * invalid header value, which is only validated once its headers are read) is
+ * answered with a bare 500 and the cause logged, as the Node adapter does
+ * (#290), instead of failing the whole invocation with no app-level log (#340).
+ */
+export function awsResponseHead(
+  response: Response,
+  event?: AWSEvent,
+): [Response, AWSLambdaStreamResponseMetadata] {
+  try {
+    return [response, { statusCode: response.status, ...awsResponseHeaders(response, event) }];
+  } catch (error) {
+    console.error("[srvx] Failed to send response:", error);
+    const fallback = new Response(null, { status: 500 });
+    return [fallback, { statusCode: 500, ...awsResponseHeaders(fallback, event) }];
+  }
+}
+
 export function awsResponseHeaders(response: Response, event?: AWSEvent): AWSResponseHeaders {
   const headers: Record<string, string> = Object.create(null);
   for (const [key, value] of response.headers) {
@@ -366,14 +387,11 @@ export async function awsResponseBody(
 // Streaming response (uses awslambda global from Lambda runtime)
 // https://docs.aws.amazon.com/lambda/latest/dg/response-streaming.html
 export async function awsStreamResponse(
-  response: Response,
+  webResponse: Response,
   responseStream: AWSLambdaResponseStream,
   event?: AWSEvent,
 ): Promise<void> {
-  const metadata: AWSLambdaStreamResponseMetadata = {
-    statusCode: response.status,
-    ...awsResponseHeaders(response, event),
-  };
+  const [response, metadata] = awsResponseHead(webResponse, event);
 
   // `response.body` does not say whether any bytes follow — `new Response("")`
   // has a body that yields none — and the prelude headers are frozen by the
