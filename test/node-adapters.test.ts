@@ -2184,7 +2184,9 @@ describe("FastResponse._withHeaders", () => {
   });
 
   test("moves a stream body", async () => {
-    const res = new FastResponse(Readable.from(["a", "b"]) as unknown as BodyInit);
+    // Buffer chunks: Deno's Response rejects string chunks from an async iterable.
+    const stream = Readable.from([Buffer.from("a"), Buffer.from("b")]);
+    const res = new FastResponse(stream as unknown as BodyInit);
     const copy = res._withHeaders({ "x-staged": "1" });
 
     expect(await copy.text()).toBe("ab");
