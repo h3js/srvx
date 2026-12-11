@@ -1956,6 +1956,8 @@ describe("FastResponse validates status and statusText at construction", () => {
     ["statusText beyond latin1", { statusText: "a\u0100b" }],
   ];
 
+  // Parity with the runtime's own `Response`: Bun, unlike Node and Deno, does
+  // not validate `statusText`, so there neither throws.
   test.each(invalid)("%s throws like native Response", (_, init) => {
     let nativeError: unknown;
     try {
@@ -1963,8 +1965,11 @@ describe("FastResponse validates status and statusText at construction", () => {
     } catch (error) {
       nativeError = error;
     }
-    expect(nativeError).toBeInstanceOf(Error);
-    expect(() => new FastResponse("x", init)).toThrow(nativeError as Error);
+    if (nativeError) {
+      expect(() => new FastResponse("x", init)).toThrow(nativeError as Error);
+    } else {
+      expect(() => new FastResponse("x", init)).not.toThrow();
+    }
   });
 
   const valid: [string, ResponseInit][] = [
