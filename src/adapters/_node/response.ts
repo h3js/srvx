@@ -86,7 +86,9 @@ export const NodeResponse: {
       // Only widen the check for `NodeResponse` itself. Subclasses inherit this
       // static, and when `NodeResponse` is installed as `globalThis.Response`,
       // `class X extends Response {}` must not match every response.
-      if (this === NodeResponse) {
+      // Compare prototypes, not `this`: a `Proxy` of the class (e.g. MSW's
+      // interceptor on `globalThis.Response`) is `this` here but forwards `prototype`.
+      if (this.prototype === NodeResponse.prototype) {
         return val instanceof NativeResponse;
       }
       return Object.prototype.isPrototypeOf.call(this.prototype, val as object);
