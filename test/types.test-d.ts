@@ -1,10 +1,10 @@
 import { describe, test, expectTypeOf } from "vitest";
 import type { PeerCertificate } from "node:tls";
-import type { ServerRequest } from "../src/types.ts";
+import type { NodeHTTPMiddleware, ServerRequest } from "../src/types.ts";
 import type { MTLSPluginOptions } from "../src/mtls.ts";
 import type { RequestListener } from "node:http";
 import type { Http2ServerRequest, Http2ServerResponse } from "node:http2";
-import type { toNodeHandler } from "../src/adapters/node.ts";
+import { fetchNodeHandler, toFetchHandler, type toNodeHandler } from "../src/adapters/node.ts";
 
 // `CloudflareEnv` is the augmentation point for Workers bindings.
 declare module "../src/types.ts" {
@@ -38,6 +38,17 @@ describe("types", () => {
         requestCert?: boolean;
         ca?: string | string[];
       }>();
+    });
+  });
+
+  // Connect-style `(req, res, next)` middleware is invoked with a bridged `next`.
+  describe("node handler", () => {
+    const middleware = {} as NodeHTTPMiddleware;
+    test("fetchNodeHandler accepts middleware", () => {
+      expectTypeOf(fetchNodeHandler).toBeCallableWith(middleware, new Request("http://_"));
+    });
+    test("toFetchHandler accepts middleware", () => {
+      expectTypeOf(toFetchHandler).toBeCallableWith(middleware);
     });
   });
 
