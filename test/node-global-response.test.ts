@@ -47,6 +47,24 @@ describe("FastResponse as global Response", () => {
     expect(new MyRes("x") instanceof FastResponse).toBe(true);
   });
 
+  // MSW's interceptor wraps `globalThis.Response` in a Proxy (#383).
+  test("instanceof works through a Proxy of the global", async () => {
+    const FastResponse = await loadFastResponse();
+    globalThis.Response = new Proxy(FastResponse, {}) as unknown as typeof Response;
+
+    class MyRes extends Response {}
+
+    expect(new Native("x") instanceof Response).toBe(true);
+    expect(new FastResponse("x") instanceof Response).toBe(true);
+    expect(new MyRes("x") instanceof Response).toBe(true);
+
+    expect(new Native("x") instanceof MyRes).toBe(false);
+    expect(new FastResponse("x") instanceof MyRes).toBe(false);
+    expect(new MyRes("x") instanceof MyRes).toBe(true);
+    expect(new MyRes("x") instanceof new Proxy(MyRes, {})).toBe(true);
+    expect(new Native("x") instanceof new Proxy(MyRes, {})).toBe(false);
+  });
+
   test("re-evaluation wraps the native Response, not a previous FastResponse", async () => {
     const F1 = await loadFastResponse();
     globalThis.Response = F1 as unknown as typeof Response;
@@ -69,6 +87,33 @@ describe("FastResponse as global Response", () => {
     const F2 = await loadFastResponse({ clearCache: true });
     expect(Object.getPrototypeOf(F2)).toBe(Native);
     expect(Object.getPrototypeOf((new F2("x") as any)._response)).toBe(Native.prototype);
+  });
+});
+
+describe("patchGlobalRequest() instanceof", () => {
+  const Native = globalThis.Request;
+
+  afterEach(() => {
+    globalThis.Request = Native;
+    vi.resetModules();
+  });
+
+  test("stays scoped for subclasses, also through a Proxy of the global", async () => {
+    const { patchGlobalRequest } = await import("../src/adapters/node.ts");
+    const Patched = patchGlobalRequest();
+
+    for (const Global of [Patched, new Proxy(Patched, {})]) {
+      globalThis.Request = Global;
+      class MyReq extends Request {}
+
+      expect(new Native("http://x/") instanceof Request).toBe(true);
+      expect(new Patched("http://x/") instanceof Request).toBe(true);
+      expect(new MyReq("http://x/") instanceof Request).toBe(true);
+
+      expect(new Native("http://x/") instanceof MyReq).toBe(false);
+      expect(new Patched("http://x/") instanceof MyReq).toBe(false);
+      expect(new MyReq("http://x/") instanceof MyReq).toBe(true);
+    }
   });
 });
 

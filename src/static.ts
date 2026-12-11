@@ -6,7 +6,7 @@ import type { Transform } from "node:stream";
 import { extname, join, resolve, sep } from "node:path";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { pipeline } from "node:stream";
+import { Readable, pipeline } from "node:stream";
 import { constants as zlibConstants, createBrotliCompress, createGzip } from "node:zlib";
 import { FastResponse } from "srvx";
 import { FastURL } from "./_url.ts";
@@ -236,6 +236,67 @@ const TRAILING_DOT_OR_SPACE = String.raw`(?:[^/.]\.+|\.{3,}| )(?:\/|$)`;
 const ALIASED_NAME_RE = new RegExp(
   sep === "\\" ? `:|${TRAILING_DOT_OR_SPACE}` : TRAILING_DOT_OR_SPACE,
 );
+
+// On Bun, `FastResponse` is the native `Response`, which reads a Node stream body
+// through its own wrapper: cancelling the response (the client hung up) never
+// destroys the stream, so its `FileHandle` is left to GC, which Bun treats as a
+// fatal error. Bun gets a web stream whose `cancel()` closes the file instead.
+// Other runtimes keep the Node stream (srvx's `NodeResponse` pipes it directly).
+const isBun = "Bun" in globalThis;
+
+// `Readable.toWeb()` destroys the source when its web stream is cancelled.
+const toBody = (stream: Readable): any => (isBun ? Readable.toWeb(stream) : stream);
+
+// The bytes of an open file of `size` bytes, or only its inclusive `range`. On
+// Bun the handle is read straight into a web stream, which skips the Node stream
+// machinery (faster there than both the Node stream and `Readable.toWeb()`).
+// The body owns the handle: it is closed at the end, on a read error and on
+// cancel.
+const FILE_CHUNK_SIZE = 256 * 1024;
+const fileBody = (
+  handle: FileHandle,
+  size: number,
+  range?: { start: number; end: number },
+): any => {
+  if (!isBun) {
+    // Node's `end` is inclusive, matching the byte range's own bounds. The
+    // stream closes the handle when it ends or errors (`autoClose`).
+    return handle.createReadStream(range);
+  }
+  const end = range ? range.end : size - 1;
+  let position = range ? range.start : 0;
+  const close = () => handle.close().catch(() => {});
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const length = Math.min(FILE_CHUNK_SIZE, end - position + 1);
+        let bytesRead = 0;
+        let chunk: Buffer | undefined;
+        if (length > 0) {
+          try {
+            chunk = Buffer.allocUnsafeSlow(length);
+            bytesRead = (await handle.read(chunk, 0, length, position)).bytesRead;
+          } catch (error) {
+            await close();
+            throw error;
+          }
+        }
+        // `bytesRead === 0` before `end`: the file shrank; end the body short,
+        // as a Node read stream does.
+        if (bytesRead > 0) {
+          position += bytesRead;
+          controller.enqueue(bytesRead === length ? chunk! : chunk!.subarray(0, bytesRead));
+        }
+        if (bytesRead === 0 || position > end) {
+          await close();
+          controller.close();
+        }
+      },
+      cancel: close,
+    },
+    { highWaterMark: 0 },
+  );
+};
 
 // Append `sep` so prefix checks only match at a segment boundary (`/srv/www`
 // must not also match `/srv/www-backup`). Roots already end with `sep`.
@@ -583,23 +644,37 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
       if (lastModified) {
         headers["Last-Modified"] = new Date(lastModifiedMs).toUTCString();
       }
-      // A conditional request that still matches needs no body. `If-None-Match`
-      // takes precedence over `If-Modified-Since` (RFC 9110 §13.2.2): its very
-      // presence suppresses the date check — even with `etag` off, where no tag
-      // is emitted so only `*` can match — and a match answers GET/HEAD with
-      // `304` but any other configured method with `412` (precondition failed).
+      // Failed `If-Match` / `If-Unmodified-Since` preconditions take precedence
+      // over cache validators and ranges (RFC 9110 §13.2.2). `If-Match` also
+      // suppresses `If-Unmodified-Since`. `If-None-Match` takes precedence over
+      // `If-Modified-Since`: its very presence suppresses the date check — even
+      // with `etag` off, where no tag is emitted so only `*` can match — and a
+      // match answers GET/HEAD with `304` but any other configured method with
+      // `412` (precondition failed).
       // `If-Modified-Since` is a GET/HEAD-only validator (RFC 9110 §13.1.3), so
       // it is never evaluated for the other methods.
       const conditionalGet = req.method === "GET" || req.method === "HEAD";
       let conditionalStatus = 0;
-      const ifNoneMatch = req.headers.get("if-none-match");
-      if (ifNoneMatch !== null) {
-        if (matchesIfNoneMatch(ifNoneMatch, etagValue)) {
-          conditionalStatus = conditionalGet ? 304 : 412;
+      const ifMatch = req.headers.get("if-match");
+      if (ifMatch !== null) {
+        if (!matchesIfMatch(ifMatch, etagValue)) conditionalStatus = 412;
+      } else {
+        const ifUnmodifiedSince = req.headers.get("if-unmodified-since");
+        if (ifUnmodifiedSince !== null) {
+          const since = parseHttpDate(ifUnmodifiedSince);
+          if (!Number.isNaN(since) && lastModifiedMs > since) conditionalStatus = 412;
         }
-      } else if (lastModified && conditionalGet) {
-        if (matchesIfModifiedSince(req.headers.get("if-modified-since"), lastModifiedMs)) {
-          conditionalStatus = 304;
+      }
+      if (!conditionalStatus) {
+        const ifNoneMatch = req.headers.get("if-none-match");
+        if (ifNoneMatch !== null) {
+          if (matchesIfNoneMatch(ifNoneMatch, etagValue)) {
+            conditionalStatus = conditionalGet ? 304 : 412;
+          }
+        } else if (lastModified && conditionalGet) {
+          if (matchesIfModifiedSince(req.headers.get("if-modified-since"), lastModifiedMs)) {
+            conditionalStatus = 304;
+          }
         }
       }
       if (conditionalStatus) {
@@ -651,9 +726,7 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
             });
           }
           if (parsed) {
-            // Node's `end` is inclusive, matching the byte range's own bounds.
-            const stream = file.handle.createReadStream({ start: parsed.start, end: parsed.end });
-            return new FastResponse(stream as any, {
+            return new FastResponse(fileBody(file.handle, file.size, parsed), {
               status: 206,
               headers: {
                 ...headers,
@@ -673,11 +746,11 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
         await file.handle.close().catch(() => {});
         return new FastResponse(null, { headers });
       }
+      if (!compressor) {
+        return new FastResponse(fileBody(file.handle, file.size), { headers });
+      }
       // The stream closes the handle when it ends or errors (`autoClose`).
       const stream = file.handle.createReadStream();
-      if (!compressor) {
-        return new FastResponse(stream as any, { headers });
-      }
       // `pipeline` rather than `stream.pipe(encoded)`: `pipe` leaves the source
       // running if the destination errors or is destroyed, so a client that
       // disconnects mid-response would strand the fd until GC. `pipeline` tears
@@ -686,7 +759,7 @@ export const staticMiddleware = (options: StaticMiddlewareOptions): ServerMiddle
       // body — the response headers are long gone by then.
       const encoded = compressor(file.size);
       pipeline(stream, encoded, () => {});
-      return new FastResponse(encoded as any, { headers });
+      return new FastResponse(toBody(encoded), { headers });
     }
     return next();
   };
@@ -736,6 +809,14 @@ function computeETag(size: number, mtimeMs: number, encoding: string): string {
   return `W/"${encoding ? `${tag}-${encoding}` : tag}"`;
 }
 
+// If-Match uses strong comparison. The ETags emitted here are weak, so only
+// the wildcard can match a file that exists.
+function matchesIfMatch(header: string, etag: string): boolean {
+  if (header.trim() === "*") return true;
+  if (!etag || etag.startsWith("W/")) return false;
+  return header.split(",").some((candidate) => candidate.trim() === etag);
+}
+
 // RFC 9110 §13.1.2 — a weak comparison, since our tags are weak, so an optional
 // `W/` prefix is stripped from each candidate before matching. `*` matches any
 // current representation. With ETags off (`etag` empty) there is no tag to
@@ -749,6 +830,23 @@ function matchesIfNoneMatch(header: string, etag: string): boolean {
   }
   const bare = etag.replace(/^W\//, "");
   return header.split(",").some((candidate) => candidate.trim().replace(/^W\//, "") === bare);
+}
+
+// Parses the three HTTP-date forms (RFC 9110 §5.6.7) and returns NaN for
+// anything else. asctime has no zone, so `GMT` is appended; otherwise
+// `Date.parse` would read it in the server's local time zone.
+function parseHttpDate(value: string): number {
+  if (
+    /^(?:[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT|[A-Z][a-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT)$/.test(
+      value,
+    )
+  ) {
+    return Date.parse(value);
+  }
+  if (/^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/.test(value)) {
+    return Date.parse(`${value} GMT`);
+  }
+  return Number.NaN;
 }
 
 // The file is unchanged if its mtime is at or before the client's copy.
