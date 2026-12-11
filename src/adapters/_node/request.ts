@@ -121,6 +121,31 @@ function isBodySourceFinished(req: NodeServerRequest): boolean {
   return isClientGone(req) || req.destroyed || req.readableEnded;
 }
 
+/**
+ * A stream that creates its source on the first read (or cancel). With a zero
+ * high-water mark nothing is pulled until a consumer asks for a chunk.
+ */
+function lazyStream(create: () => ReadableStream): ReadableStream {
+  let reader: ReadableStreamDefaultReader | undefined;
+  return new ReadableStream(
+    {
+      async pull(controller) {
+        reader ??= create().getReader();
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+        } else {
+          controller.enqueue(value);
+        }
+      },
+      cancel(reason) {
+        return (reader ??= create().getReader()).cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 /** Request-target checks (e.g. `hasAmbiguousPath`) run in `serve()`/`toNodeHandler()`, not here. */
 export const NodeRequest: {
   new (nodeCtx: NodeRequestContext): ServerRequest;
@@ -343,9 +368,24 @@ export const NodeRequest: {
           } else if (isBodySourceFinished(this.#req)) {
             stream = erroredStream(this.#bodyError());
           } else {
-            stream = Readable.toWeb(
-              this.#req as NodeJS.ReadableStream,
-            ) as unknown as ReadableStream;
+            // Wrapped lazily: `Readable.toWeb()` starts consuming `req` as soon
+            // as it is created, which stops Node's `resOnFinish` from dumping a
+            // body nobody reads and stalls the next keep-alive request (#371).
+            // Only touching `request.body` (e.g. to check for one) must leave
+            // `req` alone.
+            const maxRequestBodySize = this.#maxRequestBodySize;
+            this.#bodyStream = lazyStream(() => {
+              if (isBodySourceFinished(this.#req)) {
+                return erroredStream(this.#bodyError());
+              }
+              const source = Readable.toWeb(
+                this.#req as NodeJS.ReadableStream,
+              ) as unknown as ReadableStream;
+              return maxRequestBodySize === undefined
+                ? source
+                : limitBodyStream(source, maxRequestBodySize);
+            });
+            return this.#bodyStream;
           }
         }
         // Enforce `maxRequestBodySize` at the single choke point every stream
