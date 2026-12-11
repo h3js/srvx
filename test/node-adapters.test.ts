@@ -127,6 +127,36 @@ const fixtures: { name: string; skip?: boolean; handler: NodeHttp1Handler }[] = 
 ];
 
 describe("fetchNodeHandler", () => {
+  test("preserves zero and empty response headers on the live Node bridge", async () => {
+    const handler: NodeHttp1Handler = (_req, res) => {
+      res.setHeader("content-length", 0);
+      res.setHeader("x-empty", "");
+      res.setHeader("set-cookie", ["a=1", "b=2"]);
+      res.end();
+    };
+    let bridgedHeaders: Headers | undefined;
+    const server = serve({
+      port: 0,
+      async fetch(req) {
+        const response = await fetchNodeHandler(handler, req);
+        bridgedHeaders = response.headers;
+        return response;
+      },
+    });
+    await server.ready();
+
+    try {
+      const response = await fetch(server.url!);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("");
+      expect(bridgedHeaders?.get("content-length")).toBe("0");
+      expect(bridgedHeaders?.get("x-empty")).toBe("");
+      expect(bridgedHeaders?.getSetCookie()).toEqual(["a=1", "b=2"]);
+    } finally {
+      await server.close(true);
+    }
+  });
+
   for (const fixture of fixtures) {
     describe(fixture.name, () => {
       for (const caller of fetchCallers) {

@@ -287,9 +287,7 @@ export function awsResponseHeaders(response: Response, event?: AWSEvent): AWSRes
     if (key === "set-cookie") {
       continue;
     }
-    if (value) {
-      headers[key] = Array.isArray(value) ? value.join(",") : String(value);
-    }
+    headers[key] = value;
   }
 
   const cookies = response.headers.getSetCookie();

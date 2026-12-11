@@ -40,7 +40,7 @@ export function callNodeHandler(
             for (const v of value) {
               headerEntries.push([name, v]);
             }
-          } else if (value) {
+          } else if (value !== undefined) {
             headerEntries.push([name, String(value)]);
           }
         }

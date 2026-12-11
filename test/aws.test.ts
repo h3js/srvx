@@ -1138,6 +1138,16 @@ describe("[AWS Lambda] Request Utils", () => {
       expect(response.multiValueHeaders).toBeUndefined();
     });
 
+    test("preserves zero and empty header values", () => {
+      const response = new Response(null, {
+        headers: { "content-length": "0", "x-empty": "" },
+      });
+      expect(awsResponseHeaders(response).headers).toEqual({
+        "content-length": "0",
+        "x-empty": "",
+      });
+    });
+
     test("should handle cookies for API Gateway compatibility", () => {
       const headers = new MockHeaders({
         "Content-Type": "application/json",
