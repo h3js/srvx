@@ -2136,6 +2136,102 @@ describe("FastResponse header mutation preserves the raw body", () => {
   });
 });
 
+// https://github.com/h3js/srvx/issues/382
+// Frameworks merge staged headers onto a returned response. `new Response(res.body, …)`
+// materializes it (chunked, no content-length) and locks a reused response's body.
+describe("FastResponse._withHeaders", () => {
+  test("copies status and body with new headers, without materializing", () => {
+    const res = new FastResponse("hello", { status: 201, statusText: "Created" });
+    const copy = res._withHeaders({ "x-staged": "1" });
+
+    expect(copy).toBeInstanceOf(FastResponse);
+    expect(copy.status).toBe(201);
+    expect(copy.statusText).toBe("Created");
+    const prepared = copy._toNodeResponse();
+    expect(prepared.body).toBe("hello");
+    expect(prepared.headers).toEqual([
+      "x-staged",
+      "1",
+      "content-type",
+      "text/plain; charset=UTF-8",
+      "content-length",
+      "5",
+    ]);
+  });
+
+  test("leaves the original untouched and reusable", () => {
+    const res = new FastResponse("hello", { headers: { "x-a": "1" } });
+    res._withHeaders({ "x-a": "2", "x-b": "1" });
+    const again = res._withHeaders({ "x-a": "3" });
+
+    expect(again._toNodeResponse().body).toBe("hello");
+    expect(res.headers.get("x-a")).toBe("1");
+    expect(res.headers.has("x-b")).toBe(false);
+    expect(res._toNodeResponse().body).toBe("hello");
+  });
+
+  test("moves the body of an already-materialized response", async () => {
+    const res = new FastResponse("hello", { status: 201 });
+    const body = res.body; // materialize
+    expect(res._withHeaders({})._toNodeResponse().body).toBe(body);
+
+    const other = new FastResponse("hello", { status: 201 });
+    void other.body; // materialize
+    const copy = other._withHeaders({ "x-staged": "1" });
+    expect(copy.status).toBe(201);
+    expect(copy.headers.get("x-staged")).toBe("1");
+    expect(await copy.text()).toBe("hello");
+  });
+
+  test("moves a stream body", async () => {
+    const res = new FastResponse(Readable.from(["a", "b"]) as unknown as BodyInit);
+    const copy = res._withHeaders({ "x-staged": "1" });
+
+    expect(await copy.text()).toBe("ab");
+    expect(copy.headers.get("x-staged")).toBe("1");
+  });
+
+  test("nullBody drops the body and releases a stream", async () => {
+    const stream = Readable.from(["a", "b"]);
+    const res = new FastResponse(stream as unknown as BodyInit, {
+      headers: { "content-length": "2" },
+    });
+    const copy = res._withHeaders({ "content-length": "2" }, true);
+
+    const prepared = copy._toNodeResponse();
+    expect(prepared.body).toBeUndefined();
+    expect(prepared.headers).toEqual(["content-length", "2"]);
+    expect(stream.destroyed).toBe(true);
+
+    const cancel = vi.fn();
+    new FastResponse(new ReadableStream({ cancel }))._withHeaders({}, true);
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalled());
+  });
+
+  test("keeps content-length on the wire and serves a reused response", async () => {
+    const shared = new FastResponse("hello");
+    const server = serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      silent: true,
+      fetch: () => shared._withHeaders({ "x-staged": "1" }),
+    });
+    await server.ready();
+    try {
+      for (let i = 0; i < 2; i++) {
+        const res = await globalThis.fetch(server.url!);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-length")).toBe("5");
+        expect(res.headers.get("content-type")).toBe("text/plain; charset=UTF-8");
+        expect(res.headers.get("x-staged")).toBe("1");
+        expect(await res.text()).toBe("hello");
+      }
+    } finally {
+      await server.close(true);
+    }
+  });
+});
+
 // v1 stabilization: Node-adapter crash/corruption regressions.
 describe("node body crash regressions", () => {
   // F1: the non-middleware branch of callNodeHandler had no `.catch`, so an async
