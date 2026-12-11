@@ -996,3 +996,64 @@ describe("sendNodeResponse node readable bodies", () => {
     });
   });
 });
+
+// Regression (#371): `Readable.toWeb(req)` starts consuming the request as soon
+// as it is created, which stops Node's `resOnFinish` from dumping a body nobody
+// reads. Only touching `request.body` (e.g. to check for one) left the unread
+// rest of the upload on the socket, so the next keep-alive request was never
+// parsed and Node reset the connection after `keepAliveTimeout`.
+describe("node request body touched but never read", () => {
+  for (const maxRequestBodySize of [undefined, 4 * 1024 * 1024]) {
+    test(`does not stall the next keep-alive request (maxRequestBodySize: ${maxRequestBodySize})`, async () => {
+      const server = serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        maxRequestBodySize,
+        async fetch(request) {
+          const hasBody = request.body !== null;
+          await new Promise((r) => setTimeout(r, 20));
+          return new Response(`${new URL(request.url).pathname} ${hasBody}`);
+        },
+      });
+      await server.ready();
+      const { port } = new URL(server.url!);
+      const socket = net.connect(+port, "127.0.0.1");
+      socket.on("error", () => {});
+      let data = "";
+      socket.on("data", (chunk) => (data += chunk));
+      await new Promise((r) => socket.once("connect", r));
+      const size = 2 * 1024 * 1024;
+      socket.write(`POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${size}\r\n\r\n`);
+      socket.write(Buffer.alloc(size, 120));
+      socket.write("GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n");
+      try {
+        await vi.waitFor(() => expect(data).toContain("/next false"), { timeout: 3000 });
+        expect(data).toContain("/upload true");
+        expect(data.match(/HTTP\/1\.1 200/g)).toHaveLength(2);
+      } finally {
+        socket.destroy();
+        await server.close(true);
+      }
+    });
+  }
+
+  test("touching `request.body` and then reading it still yields the whole body", async () => {
+    const server = serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const body = request.body!;
+        await new Promise((r) => setTimeout(r, 20));
+        const text = await new Response(body).text();
+        return new Response(String(text.length));
+      },
+    });
+    await server.ready();
+    try {
+      const res = await fetch(server.url!, { method: "POST", body: "x".repeat(2 * 1024 * 1024) });
+      expect(await res.text()).toBe(String(2 * 1024 * 1024));
+    } finally {
+      await server.close(true);
+    }
+  });
+});
