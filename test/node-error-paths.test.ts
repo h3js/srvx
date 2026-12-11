@@ -95,11 +95,18 @@ describe("node adapter unhandled errors (F9)", () => {
 describe("node adapter malformed responses (#290)", () => {
   const injected = "OK\r\nX-Inj: pwned";
 
+  // `FastResponse` rejects such a phrase at construction (#340); mutating the
+  // init afterwards still gets one to the write boundary.
   test("invalid statusText is sanitized instead of crashing", async () => {
     const captured = captureProcessErrors("uncaughtException");
 
     await withServer(
-      () => new FastResponse("body", { statusText: injected }),
+      () => {
+        const init: ResponseInit = {};
+        const res = new FastResponse("body", init);
+        init.statusText = injected;
+        return res;
+      },
       async (url) => {
         const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
         expect(res.status).toBe(200);
@@ -153,7 +160,9 @@ describe("node adapter malformed responses (#290)", () => {
   test("toNodeHandler answers 500 for an unserializable response", async () => {
     const captured = captureProcessErrors("unhandledRejection");
 
-    const server = createServer(toNodeHandler(() => new FastResponse("x", { status: 99 })));
+    const server = createServer(
+      toNodeHandler(() => new FastResponse("x", { headers: { "x-bad": "a\nb" } })),
+    );
     // Intentional failure: silence the adapter's diagnostic for this test.
     const consoleError = console.error;
     console.error = () => {};

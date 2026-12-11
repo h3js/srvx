@@ -6,6 +6,17 @@ import type { ResponseBody } from "../../types.ts";
 
 export const kNativeResponse: symbol = /* @__PURE__ */ Symbol.for("srvx.nativeResponse");
 
+// RFC 9110 `reason-phrase` (plus `obs-text`), as native `Response` checks it.
+function isValidStatusText(statusText: string): boolean {
+  for (let i = 0; i < statusText.length; i++) {
+    const c = statusText.charCodeAt(i);
+    if (c > 0xff || c === 0x7f || (c < 0x20 && c !== 0x09)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // prettier-ignore
 export type PreparedNodeResponseBody = string | Buffer | Uint8Array | DataView | ReadableStream | NodeReadable | undefined | null;
 
@@ -76,6 +87,9 @@ export const NodeResponse: {
     #contentLength?: number;
 
     constructor(body?: ResponseBody | null, init?: ResponseInit) {
+      if (init) {
+        validateInit(init);
+      }
       this.#body = body;
       this.#init = init;
     }
@@ -239,10 +253,9 @@ export const NodeResponse: {
         }
       } else if (this.#body != null && isNullBodyStatus(status)) {
         // A body on a null-body status (1xx, 204, 205, 304). Native `Response`
-        // throws for it; `FastResponse` skips that check (like its other
-        // constructor validation, kept out for speed), so ignore the body as if
-        // it were `null`: no body bytes and no derived content-type/length
-        // (RFC 9110 §8.6). Explicit headers, e.g. a 304's content-length, are kept.
+        // throws for it; `FastResponse` ignores the body as if it were `null`:
+        // no body bytes and no derived content-type/length (RFC 9110 §8.6).
+        // Explicit headers, e.g. a 304's content-length, are kept.
         disposeBody(this.#body);
       } else if (this.#body != null) {
         // `!= null` (not a truthy check): an empty-string body is falsy but must
@@ -334,6 +347,28 @@ export const NodeResponse: {
         headers,
         body,
       };
+    }
+  }
+
+  /**
+   * Throws for an invalid `status` or `statusText` at construction, as native
+   * `Response` does, so the error surfaces inside the handler (where a
+   * framework's error handling can answer it) instead of later, when the
+   * adapter serializes the response (#340). Valid values cost a few
+   * comparisons; anything else is handed to the native constructor, which
+   * applies the WebIDL conversion (e.g. `"204"` is accepted) and throws its own
+   * error. Unlike native, 1xx statuses are accepted: the Node adapter can send
+   * them. Headers stay unvalidated until they are read, keeping construction
+   * allocation-free.
+   */
+  function validateInit(init: ResponseInit): void {
+    const status = init.status;
+    if (status !== undefined && !(status >= 100 && status <= 599)) {
+      new NativeResponse(null, { status });
+    }
+    const statusText = init.statusText;
+    if (statusText && !(typeof statusText === "string" && isValidStatusText(statusText))) {
+      new NativeResponse(null, { statusText });
     }
   }
 

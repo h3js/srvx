@@ -16,6 +16,7 @@ import {
   toLambdaHandler,
   type AWSLambdaHandler,
 } from "../src/adapters/aws-lambda.ts";
+import { FastResponse } from "../src/adapters/node.ts";
 import type { TrustProxyOption } from "../src/_trust-proxy.ts";
 import type { ServerRequest } from "../src/types.ts";
 import type {
@@ -1960,6 +1961,68 @@ describe("[AWS Lambda] Request Utils", () => {
           });
         });
       });
+    });
+  });
+
+  // #340: `FastResponse` validates headers only once they are read, so a
+  // malformed one fails while the adapter builds the result. Answer a bare 500
+  // and log the cause, as the Node adapter does, instead of failing the
+  // invocation.
+  describe("unserializable response", () => {
+    const v2Event = {
+      version: "2.0",
+      rawPath: "/",
+      rawQueryString: "",
+      headers: { host: "x.test" },
+      requestContext: { http: { method: "GET", path: "/" }, domainName: "x.test" },
+      isBase64Encoded: false,
+    } as unknown as APIGatewayProxyEventV2;
+
+    const badHeader = () => new FastResponse("x", { headers: { "x-bad": "a\nb" } });
+
+    test("handleLambdaEvent answers a bare 500 and logs", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const result = await handleLambdaEvent(badHeader, v2Event, createMockContext());
+        expect(result).toMatchObject({ statusCode: 500, body: "" });
+        expect(consoleError).toHaveBeenCalledWith(
+          "[srvx] Failed to send response:",
+          expect.any(TypeError),
+        );
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+
+    test("handleLambdaEventWithStream answers a bare 500 and logs", async () => {
+      let metadata: any;
+      const writer = { write: vi.fn(), end: vi.fn(), once: vi.fn(), removeListener: vi.fn() };
+      (globalThis as any).awslambda = {
+        HttpResponseStream: {
+          from: (_: unknown, meta: unknown) => {
+            metadata = meta;
+            return writer;
+          },
+        },
+      };
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await handleLambdaEventWithStream(
+          badHeader,
+          v2Event,
+          {} as AWSLambdaResponseStream,
+          createMockContext(),
+        );
+        expect(metadata.statusCode).toBe(500);
+        expect(writer.end).toHaveBeenCalled();
+        expect(consoleError).toHaveBeenCalledWith(
+          "[srvx] Failed to send response:",
+          expect.any(TypeError),
+        );
+      } finally {
+        consoleError.mockRestore();
+        delete (globalThis as any).awslambda;
+      }
     });
   });
 

@@ -211,8 +211,10 @@ const INVALID_REASON_PHRASE_RE = /[^\t\u0020-\u007E\u0080-\u00FF]/g;
 /**
  * Strips characters that are invalid in a status line reason phrase.
  *
- * `FastResponse` skips the `statusText` validation native `Response` does in its
- * constructor (kept out for speed, see #262), so a CR/LF can reach the wire here.
+ * `FastResponse` validates `statusText` at construction, but a phrase can still
+ * arrive unchecked (e.g. `statusMessage` set by Node middleware, read live by
+ * `callNodeHandler`, or an init object mutated after construction), so a CR/LF
+ * can reach the wire here.
  * Node throws `ERR_INVALID_CHAR` for it -- fatally before #290 -- and runtimes
  * that don't validate would emit a split response instead. Sanitize at the write
  * boundary so neither is possible. Untouched for the common empty phrase.
