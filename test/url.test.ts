@@ -1,3 +1,4 @@
+import http from "node:http";
 import net from "node:net";
 import { describe, test, expect, vi } from "vitest";
 import { FastURL } from "../src/_url.ts";
@@ -287,6 +288,91 @@ describe("FastURL", () => {
       } finally {
         pathname.mockRestore();
         search.mockRestore();
+      }
+    });
+  });
+
+  describe("empty query (trailing `?`)", () => {
+    // `GET /path?` is a valid request target with an empty query. Native `URL`
+    // keeps the `?` in `href` but reports an empty `search`. The origin-form
+    // string path already did; the object form the Node adapter builds
+    // (`NodeRequestURL`) reported `"?"` until something deopted it, so the same
+    // request had a different `search` on Node than on Bun/Deno.
+    for (const target of ["/a?", "/?", "/a/b.c?"]) {
+      test(`NodeRequestURL "${target}" matches native`, () => {
+        const std = new URL(`http://localhost${target}`);
+        const url = new NodeRequestURL({
+          req: { url: target, headers: { host: "localhost" } } as any,
+        });
+        expect(url.search, ".search").toBe(std.search);
+        expect(url.pathname, ".pathname").toBe(std.pathname);
+        expect(url.href, ".href").toBe(std.href);
+        expect(url.searchParams.toString(), ".searchParams").toBe(std.searchParams.toString());
+        void url.hostname; // force deopt to native URL
+        expect(url.search, ".search after deopt").toBe(std.search);
+        expect(url.href, ".href after deopt").toBe(std.href);
+      });
+    }
+
+    test("object-form input matches native and the string form", () => {
+      const std = new URL("https://example.com/a?");
+      const url = new FastURL({
+        protocol: "https:",
+        host: "example.com",
+        pathname: "/a",
+        search: "?",
+      });
+      expect(url.search).toBe(std.search);
+      expect(url.search).toBe(new FastURL("/a?").search);
+      expect(url.href).toBe(std.href);
+    });
+
+    test("stays on the fast path", () => {
+      const search = vi.spyOn(URL.prototype, "search", "get");
+      try {
+        const url = new NodeRequestURL({
+          req: { url: "/a?", headers: { host: "localhost" } } as any,
+        });
+        expect(url.search).toBe("");
+        expect(search).not.toHaveBeenCalled();
+      } finally {
+        search.mockRestore();
+      }
+    });
+
+    test("GET /a? over the wire has an empty search", async () => {
+      const server = serve({
+        port: 0,
+        fetch: (request) =>
+          Response.json({
+            search: request._url!.search,
+            fromHref: new URL(request.url).search,
+            url: request.url,
+          }),
+      });
+      await server.ready();
+      const addr = server.node?.server?.address();
+      if (!addr || typeof addr !== "object") throw new Error("no address");
+      try {
+        // `node:http`, because some `fetch` clients drop a trailing `?`
+        // before sending the request.
+        const body = await new Promise<Record<string, string>>((resolve, reject) => {
+          http
+            .get(
+              { host: "127.0.0.1", port: addr.port, path: "/a?", headers: { host: "localhost" } },
+              (res) => {
+                let data = "";
+                res.on("data", (chunk) => (data += chunk));
+                res.on("end", () => resolve(JSON.parse(data)));
+              },
+            )
+            .on("error", reject);
+        });
+        expect(body.url).toBe("http://localhost/a?");
+        expect(body.search).toBe("");
+        expect(body.search).toBe(body.fromHref);
+      } finally {
+        await server.close(true);
       }
     });
   });

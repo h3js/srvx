@@ -261,7 +261,9 @@ export const FastURL: { new (url: string | URLInit): URL & { _url: URL } } =
           this.#search =
             queryIndex === -1 || queryIndex === url.length - 1 ? "" : url.slice(queryIndex);
         }
-        return this.#search;
+        // An object-form `search` of just `?` (an empty query, e.g. `GET /path?`)
+        // is kept as is for `href`, but like native `URL` it is not part of `search`.
+        return this.#search === "?" ? "" : this.#search;
       }
 
       get searchParams() {
