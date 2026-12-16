@@ -376,6 +376,21 @@ describe("limitRequestBody", () => {
     await expect(limited.arrayBuffer()).rejects.toMatchObject({ code: "ERR_BODY_TOO_LARGE" });
   });
 
+  test("clone() after `body` is accessed stays rejected on an over-limit content-length", async () => {
+    const limited = limitRequestBody(
+      new Request("http://localhost/", {
+        method: "POST",
+        headers: { "content-length": "10" },
+        body: "0123456789",
+      }),
+      8,
+    );
+    void limited.body;
+    const clone = limited.clone();
+    await expect(clone.arrayBuffer()).rejects.toMatchObject({ code: "ERR_BODY_TOO_LARGE" });
+    await expect(limited.arrayBuffer()).rejects.toMatchObject({ code: "ERR_BODY_TOO_LARGE" });
+  });
+
   test("clone() after `body` is accessed keeps the content-type for formData()", async () => {
     const form = new FormData();
     form.set("note", "hello");

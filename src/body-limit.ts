@@ -142,7 +142,6 @@ export function limitRequestBody<T extends Request>(
           if (
             limited &&
             !nativeRequest &&
-            !overLimit &&
             !initiallyUsed &&
             !limited.bodyUsed &&
             !limited.body?.locked
