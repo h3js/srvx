@@ -512,6 +512,15 @@ describe("FastURL", () => {
       ["foo.0xg", "foo.0xg"],
       ["web1.example", "web1.example"],
       ["[::1]:3000", "[::1]:3000"],
+      // non-canonical hosts native parsing rewrites (lowercasing, default
+      // port removal, IPv6 compression): `href` must already carry the
+      // normalized form before anything deopts, like on other runtimes
+      ["EXAMPLE.com", "example.com"],
+      ["Example.COM:8080", "example.com:8080"],
+      ["example.com:80", "example.com"],
+      ["[0:0:0:0:0:0:0:1]", "[::1]"],
+      ["[::ffff:127.0.0.1]", "[::ffff:7f00:1]"],
+      ["[2001:0db8::1]", "[2001:db8::1]"],
       // out-of-range port
       ["localhost:65536", "_invalid_"],
       ["localhost:65540", "_invalid_"],
@@ -537,11 +546,48 @@ describe("FastURL", () => {
       test(`Host: ${host} => ${expected}`, () => {
         expect(isValidHost(host), "isValidHost").toBe(expected !== "_invalid_");
         const url = new NodeRequestURL({ req: { url: "/x", headers: { host } } as any });
-        expect(new URL(url.href).host).toBe(expected);
+        // `href` itself (not just a re-parse of it) carries the normalized
+        // host, so it cannot change when a later access deopts.
+        expect(url.href).toBe(`http://${expected}/x`);
         void url.hostname; // deopt
         expect(url.host).toBe(expected);
+        expect(url.href).toBe(`http://${expected}/x`);
       });
     }
+
+    test("the default port is dropped for the request scheme only", () => {
+      const https = new NodeRequestURL({
+        req: {
+          url: "/x",
+          headers: { host: "example.com:443" },
+          socket: { encrypted: true },
+        } as any,
+      });
+      expect(https.href).toBe("https://example.com/x");
+      // The same port on plain http is not a default and survives.
+      const http = new NodeRequestURL({
+        req: { url: "/x", headers: { host: "example.com:443" } } as any,
+      });
+      expect(http.href).toBe("http://example.com:443/x");
+    });
+
+    test("canonical hosts stay on the fast path", () => {
+      const href = vi.spyOn(URL.prototype, "href", "get");
+      try {
+        for (const host of ["example.com", "example.com:8080", "127.0.0.1:3000", "[::1]:3000"]) {
+          const url = new NodeRequestURL({ req: { url: "/x", headers: { host } } as any });
+          expect(url.href, host).toBe(`http://${host}/x`);
+          expect(href, host).not.toHaveBeenCalled();
+        }
+        // Sanity: a host that needs normalization does deopt.
+        void new NodeRequestURL({
+          req: { url: "/x", headers: { host: "EXAMPLE.com" } } as any,
+        }).href;
+        expect(href).toHaveBeenCalled();
+      } finally {
+        href.mockRestore();
+      }
+    });
 
     // Runtimes disagree on some hosts (Bun/Deno reject invalid punycode such
     // as `xn--a`, Bun rejects `42949672950x`; Node accepts both), so
