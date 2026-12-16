@@ -112,6 +112,13 @@ function failResponse(nodeRes: NodeServerResponse): void {
     // process warning) and `writeHead` never sets one for it.
     if (nodeRes.req?.httpVersion !== "2.0") {
       nodeRes.statusMessage = "";
+    } else {
+      // HTTP/2 `writeHead` stores the headers before sending them, and only
+      // the send validates them (e.g. a repeated single-value field), so drop
+      // them or `end()` throws the same error again, just as fatally.
+      for (const name of nodeRes.getHeaderNames()) {
+        nodeRes.removeHeader(name);
+      }
     }
     nodeRes.end();
   }
@@ -196,11 +203,51 @@ function writeHead(
   if (!nodeRes.headersSent) {
     if (nodeRes.req?.httpVersion === "2.0") {
       // @ts-expect-error
-      nodeRes.writeHead(status, rawHeaders);
+      nodeRes.writeHead(status, stripH2ConnectionHeaders(rawHeaders));
     } else {
       // @ts-expect-error
       nodeRes.writeHead(status, safeStatusText(statusText), rawHeaders);
     }
+  }
+}
+
+/**
+ * Drops the HTTP/1 connection-specific headers HTTP/2 forbids (RFC 9113
+ * §8.2.2), as an intermediary must, e.g. `transfer-encoding` or `keep-alive`
+ * forwarded from an upstream response. Node throws
+ * `ERR_HTTP2_INVALID_CONNECTION_HEADERS` for them once the headers are sent,
+ * which fails the response. `te` goes too: its `trailers` exception (which
+ * Node allows everywhere) only applies to requests. Returns the same array
+ * when there is none.
+ *
+ * Names are already lowercase: `FastResponse` and `Headers` both normalize them.
+ */
+function stripH2ConnectionHeaders(rawHeaders: string[]): string[] {
+  let stripped: string[] | undefined;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    if (isH2ConnectionHeader(rawHeaders[i])) {
+      stripped ??= rawHeaders.slice(0, i);
+    } else if (stripped) {
+      stripped.push(rawHeaders[i], rawHeaders[i + 1]);
+    }
+  }
+  return stripped || rawHeaders;
+}
+
+// Node's own check (`isIllegalConnectionSpecificHeader`), minus its request-only
+// `te: trailers` exception.
+function isH2ConnectionHeader(name: string): boolean {
+  switch (name) {
+    case "connection":
+    case "keep-alive":
+    case "proxy-connection":
+    case "transfer-encoding":
+    case "upgrade":
+    case "http2-settings":
+    case "te":
+      return true;
+    default:
+      return false;
   }
 }
 

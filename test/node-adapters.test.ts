@@ -1,4 +1,4 @@
-import { createServer, ServerResponse } from "node:http";
+import { createServer, get as httpGet, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { connect, type AddressInfo } from "node:net";
 import http2 from "node:http2";
@@ -1685,6 +1685,143 @@ describe("FastResponse header dedup", () => {
     const cl = contentLengthEntries(headers);
     expect(cl).toHaveLength(1);
     expect(cl[0]).toEqual(["content-length", "5"]);
+  });
+
+  // A proxied upstream response can carry `transfer-encoding: chunked`. A
+  // derived content-length next to it is an invalid message (RFC 9112 §6.2)
+  // that strict parsers such as Node's llhttp reject.
+  test("does not derive Content-Length when Transfer-Encoding is set", () => {
+    const { headers } = new FastResponse('{"ok":true}', {
+      headers: { "content-type": "application/json", "Transfer-Encoding": "chunked" },
+    })._toNodeResponse();
+    expect(contentLengthEntries(headers)).toHaveLength(0);
+    expect(headerPairs(headers)).toContainEqual(["transfer-encoding", "chunked"]);
+  });
+
+  test("a string body with Transfer-Encoding is a valid HTTP/1.1 message", async () => {
+    const server = serve({
+      port: 0,
+      hostname: "localhost",
+      fetch: () =>
+        new FastResponse('{"ok":true}', {
+          headers: { "content-type": "application/json", "transfer-encoding": "chunked" },
+        }),
+    });
+    await server.ready();
+    try {
+      const { status, body } = await new Promise<{ status?: number; body: string }>(
+        (resolve, reject) => {
+          httpGet(server.url!, (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => (body += chunk));
+            res.on("end", () => resolve({ status: res.statusCode, body }));
+          }).on("error", reject);
+        },
+      );
+      expect(status).toBe(200);
+      expect(body).toBe('{"ok":true}');
+    } finally {
+      await server.close(true);
+    }
+  });
+
+  // HTTP/2 forbids connection-specific headers (RFC 9113 §8.2.2) and Node
+  // throws for them when sending, which took the process down.
+  describe.skipIf(skipHttp2)("http2", () => {
+    const connectionHeaders = {
+      "transfer-encoding": "chunked",
+      connection: "keep-alive",
+      "keep-alive": "timeout=5",
+      "proxy-connection": "keep-alive",
+      upgrade: "h2c",
+      // Allowed on HTTP/2 requests only, so not even `trailers` in a response.
+      te: "trailers",
+    };
+
+    async function h2Serve(fetch: (req: Request) => Response) {
+      const tls = await getTLSCert();
+      const server = serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        silent: true,
+        tls,
+        node: { http2: true, allowHTTP1: false } as any,
+        fetch,
+      });
+      await server.ready();
+      const client = http2.connect(server.url!, { ca: tls.ca, servername: "localhost" });
+      client.on("error", () => {});
+      const get = (path: string) =>
+        new Promise<{ headers: http2.IncomingHttpHeaders; body: string }>((resolve, reject) => {
+          const stream = client.request({ ":method": "GET", ":path": path });
+          let headers: http2.IncomingHttpHeaders = {};
+          let body = "";
+          stream.setEncoding("utf8");
+          stream.once("response", (h) => (headers = h));
+          stream.on("data", (chunk) => (body += chunk));
+          stream.once("end", () => resolve({ headers, body }));
+          stream.once("error", reject);
+        });
+      const close = async () => {
+        client.destroy();
+        await server.close(true);
+      };
+      return { get, close };
+    }
+
+    const bodies = {
+      string: () => '{"ok":true}',
+      stream: () => new Blob(['{"ok":true}']).stream(),
+    };
+    const ctors = { FastResponse, Response };
+    for (const [ctorName, Ctor] of Object.entries(ctors)) {
+      for (const [bodyName, body] of Object.entries(bodies)) {
+        test(`connection-specific headers are dropped (${ctorName}, ${bodyName} body)`, async () => {
+          const { get, close } = await h2Serve(
+            () => new Ctor(body(), { headers: { ...connectionHeaders, "x-kept": "1" } }),
+          );
+          try {
+            const { headers, body } = await get("/");
+            expect(headers[":status"]).toBe(200);
+            expect(headers["x-kept"]).toBe("1");
+            for (const name of Object.keys(connectionHeaders)) {
+              expect(headers[name]).toBeUndefined();
+            }
+            expect(body).toBe('{"ok":true}');
+          } finally {
+            await close();
+          }
+        });
+      }
+    }
+
+    // Node validates HTTP/2 headers only when sending them, after `writeHead`
+    // stored them: answering 500 must not resend them and throw again.
+    test("headers rejected when sent answer 500 and the server keeps serving", async () => {
+      const { get, close } = await h2Serve(
+        (req) =>
+          new FastResponse("hello", {
+            headers:
+              new URL(req.url).pathname === "/bad"
+                ? [
+                    ["etag", "a"],
+                    ["etag", "b"],
+                  ]
+                : {},
+          }),
+      );
+      try {
+        const bad = await get("/bad");
+        expect(bad.headers[":status"]).toBe(500);
+        expect(bad.headers.etag).toBeUndefined();
+        const ok = await get("/");
+        expect(ok.headers[":status"]).toBe(200);
+        expect(ok.body).toBe("hello");
+      } finally {
+        await close();
+      }
+    });
   });
 });
 

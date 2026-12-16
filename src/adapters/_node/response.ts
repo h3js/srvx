@@ -306,6 +306,7 @@ export const NodeResponse: {
           : undefined);
       let hasContentTypeHeader: boolean | undefined;
       let hasContentLength: boolean | undefined;
+      let hasTransferEncoding: boolean | undefined;
       if (headerEntries) {
         for (const [key, value] of headerEntries) {
           // Normalize names once: enables case-insensitive content-type /
@@ -322,6 +323,8 @@ export const NodeResponse: {
             hasContentTypeHeader = true;
           } else if (lowerKey === "content-length") {
             hasContentLength = true;
+          } else if (lowerKey === "transfer-encoding") {
+            hasTransferEncoding = true;
           }
         }
       }
@@ -329,8 +332,10 @@ export const NodeResponse: {
         headers.push("content-type", contentType);
       }
       // `!= null` so a computed `content-length: 0` (e.g. an empty-string body)
-      // is emitted, matching native `Response`.
-      if (contentLength != null && !hasContentLength) {
+      // is emitted, matching native `Response`. Not next to a `transfer-encoding`
+      // header (e.g. forwarded from an upstream), which would make an invalid
+      // message (RFC 9112 §6.2) that strict parsers reject.
+      if (contentLength != null && !hasContentLength && !hasTransferEncoding) {
         headers.push("content-length", String(contentLength));
       }
 
