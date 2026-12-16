@@ -55,7 +55,8 @@ function detectDecoder(): (codings: string[]) => boolean {
 // undici (Node): decodes only when it supports every listed coding, and passes
 // the body through untouched otherwise (e.g. `compress`, `identity` or an
 // empty token).
-function undiciDecodes(codings: string[], zstd: boolean): boolean {
+/** @internal */
+export function undiciDecodes(codings: string[], zstd: boolean): boolean {
   for (const coding of codings) {
     switch (coding.trim()) {
       case "gzip":
@@ -80,7 +81,8 @@ function undiciDecodes(codings: string[], zstd: boolean): boolean {
 
 // Bun: decodes exactly one coding, ignoring `identity` and empty tokens, and
 // passes several (e.g. `gzip, br`) through untouched.
-function bunDecodes(codings: string[]): boolean {
+/** @internal */
+export function bunDecodes(codings: string[]): boolean {
   let decoded = false;
   for (const coding of codings) {
     switch (coding.trim()) {
@@ -109,7 +111,8 @@ function bunDecodes(codings: string[]): boolean {
 
 // Deno: decodes a single `gzip` or `br`, and nothing else (not `x-gzip`,
 // `deflate`, `zstd` or several codings).
-function denoDecodes(codings: string[]): boolean {
+/** @internal */
+export function denoDecodes(codings: string[]): boolean {
   if (codings.length !== 1) {
     return false;
   }
