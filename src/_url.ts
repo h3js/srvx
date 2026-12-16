@@ -43,6 +43,97 @@ const _searchNeedsNormRE = /[#"'<>\x00-\x20\x7f-\uffff]/;
 // oxlint-disable-next-line no-control-regex -- control chars/DEL are intentional (HTTP/2-reachable)
 const _originFormNeedsNormRE = /[\\^#"'<>{}`\x00-\x20\x7f-￿]|\/(?:\.|%2e)(?:\.|%2e)?(?:[/?]|$)/i;
 
+// Host chars the WHATWG URL parser rewrites or rejects but the verbatim fast
+// path would keep raw in `href`: uppercase (the host is lowercased), non-ASCII
+// (IDNA/punycode), whitespace and the authority delimiters `@#/\`. `%` is
+// checked separately below, since a percent-encoded hostname is decoded
+// (`%65xample.com` -> `example.com`) but an IPv6 zone id (`[fe80::1%lo0]`)
+// must stay verbatim.
+// oxlint-disable-next-line no-control-regex -- DEL + non-ASCII are intentional
+const _hostNeedsNormRE = /[A-Z\s@#/\\\x7f-\uffff]/;
+
+const _canonicalIPv4RE =
+  /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)$/;
+
+/**
+ * Whether an object-form `host` would serialize differently under native
+ * `URL` parsing, so the fast path must deopt instead of keeping it verbatim
+ * in `href` (where it would change as soon as something deopts, and differ
+ * from the native `URL` other runtimes build for the same request):
+ *
+ * - uppercase / non-ASCII / percent-encoded hostnames (see above)
+ * - a default port (`example.com:80` on http), a port with leading zeros
+ *   (`:08080`), an empty or out-of-range port
+ * - non-canonical IPv4 (`01.02.03.04`, `1.2.3`, `0x7f.1`) and hosts ending
+ *   in a number, which native parsing treats as IPv4 (or rejects)
+ * - non-canonical IPv6: an embedded IPv4 address (`[::ffff:127.0.0.1]`) or
+ *   a zero group / leading-zero group that native parsing compresses or
+ *   strips (`[0:0:0:0:0:0:0:1]`, `[2001:0db8::1]`)
+ *
+ * Canonical hosts (`example.com`, `example.com:8080`, `127.0.0.1`, `[::1]`)
+ * stay on the fast path.
+ */
+function _hostNeedsNorm(host: string, protocol: string): boolean {
+  if (!host) {
+    return false;
+  }
+  if (host[0] === "[" && host.slice(0, host.indexOf("]")).includes("%")) {
+    return false; // IPv6 zone id: keep verbatim (see above)
+  }
+  if (_hostNeedsNormRE.test(host)) {
+    return true;
+  }
+  let hostname = host;
+  let port: string | undefined;
+  if (host[0] === "[") {
+    const end = host.indexOf("]");
+    if (end === -1) {
+      return true;
+    }
+    hostname = host.slice(1, end);
+    const rest = host.slice(end + 1);
+    if (rest) {
+      if (!rest.startsWith(":")) {
+        return true;
+      }
+      port = rest.slice(1);
+    }
+    if (hostname.includes(".") || /(?:^|:)0(?:$|:|[0-9a-f])/.test(hostname)) {
+      return true;
+    }
+  } else {
+    const colon = host.lastIndexOf(":");
+    if (colon !== -1) {
+      hostname = host.slice(0, colon);
+      port = host.slice(colon + 1);
+      if (hostname.includes(":")) {
+        return true;
+      }
+    }
+    if (!hostname || hostname.includes("%")) {
+      return true;
+    }
+    const lastLabel = hostname.slice(hostname.lastIndexOf(".") + 1);
+    if (
+      (/^\d+$/.test(lastLabel) || /^0x[0-9a-f]*$/.test(lastLabel)) &&
+      !_canonicalIPv4RE.test(hostname)
+    ) {
+      return true;
+    }
+  }
+  if (port !== undefined) {
+    if (!/^\d+$/.test(port) || (port.length > 1 && port[0] === "0") || Number(port) > 65_535) {
+      return true;
+    }
+    const defaultPort =
+      protocol === "https:" || protocol === "wss:" ? "443" : protocol === "ftp:" ? "21" : "80";
+    if (port === defaultPort) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * URL wrapper with fast paths to access to the following props:
  *
@@ -173,7 +264,8 @@ export const FastURL: { new (url: string | URLInit): URL & { _url: URL } } =
           }
         } else if (
           _needsNormRE.test(url.pathname) ||
-          (url.search && _searchNeedsNormRE.test(url.search))
+          (url.search && _searchNeedsNormRE.test(url.search)) ||
+          _hostNeedsNorm(url.host, url.protocol || "http:")
         ) {
           this.#url = new NativeURL(
             `${url.protocol || "http:"}//${url.host || "localhost"}${url.pathname}${url.search || ""}`,
