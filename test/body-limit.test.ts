@@ -349,6 +349,51 @@ describe("limitRequestBody", () => {
     await expect(limited.arrayBuffer()).rejects.toMatchObject({ code: "ERR_BODY_TOO_LARGE" });
   });
 
+  test("clone() after `body` is accessed clones the limited body", async () => {
+    const limited = limitRequestBody(bodyRequest("hello"), 8);
+    // Accessing `body` (even only `.locked`) hands the original stream to the limiter.
+    expect(limited.body?.locked).toBe(false);
+    const clone = limited.clone();
+    expect(await clone.text()).toBe("hello");
+    expect(await limited.text()).toBe("hello");
+  });
+
+  test("clone() after `body` is accessed stays limited", async () => {
+    const limited = limitRequestBody(
+      bodyRequest(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encode("0123456789"));
+            controller.close();
+          },
+        }),
+      ),
+      8,
+    );
+    void limited.body;
+    const clone = limited.clone();
+    await expect(clone.arrayBuffer()).rejects.toMatchObject({ code: "ERR_BODY_TOO_LARGE" });
+    await expect(limited.arrayBuffer()).rejects.toMatchObject({ code: "ERR_BODY_TOO_LARGE" });
+  });
+
+  test("clone() after `body` is accessed keeps the content-type for formData()", async () => {
+    const form = new FormData();
+    form.set("note", "hello");
+    const limited = limitRequestBody(
+      new Request("http://localhost/", { method: "POST", body: form }),
+      1024,
+    );
+    void limited.body;
+    expect((await limited.clone().formData()).get("note")).toBe("hello");
+    expect((await limited.formData()).get("note")).toBe("hello");
+  });
+
+  test("clone() after the body was consumed still throws", async () => {
+    const limited = limitRequestBody(bodyRequest("hello"), 8);
+    await limited.text();
+    expect(() => limited.clone()).toThrow(TypeError);
+  });
+
   test("bodyUsed is monotonic (false until read, true after)", async () => {
     const limited = limitRequestBody(bodyRequest("hi"), 8);
     expect(limited.bodyUsed).toBe(false);
@@ -397,6 +442,16 @@ describe("limitRequestBody", () => {
       });
       return request;
     }
+
+    test("clone() after `_request` keeps `_request` readable", async () => {
+      const limited = limitRequestBody(serverRequestLike("hello"), 8);
+      const native = (limited as any)._request as Request;
+      // `_request` owns the limited stream: a clone must not take it away.
+      try {
+        limited.clone();
+      } catch {}
+      expect(await native.text()).toBe("hello");
+    });
 
     test("serves `_request` over the size-limited body", async () => {
       const limited = limitRequestBody(serverRequestLike("0123456789"), 8);

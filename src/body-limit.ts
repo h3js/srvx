@@ -134,11 +134,36 @@ export function limitRequestBody<T extends Request>(
         }));
       }
       if (prop === "clone") {
-        // Re-apply the limit to the clone so it can't be used to read an
-        // unbounded body (the pre-proxy rebuild tee'd the limited stream, so
-        // `clone()` stayed limited). Cloning after the body has been routed
-        // through `limited` throws, matching native `Request.clone()` semantics.
-        return () => limitRequestBody(target.clone() as T, maxRequestBodySize, options);
+        return () => {
+          // Once `body` is accessed, the limiter holds the reader on the original
+          // stream, so `target.clone()` throws (on the Node adapter it returns an
+          // empty clone instead). While the limited body is unread, clone it: the
+          // clone stays limited.
+          if (
+            limited &&
+            !nativeRequest &&
+            !overLimit &&
+            !initiallyUsed &&
+            !limited.bodyUsed &&
+            !limited.body?.locked
+          ) {
+            // Tee by hand: undici 6 (Node 22) cancels the body of a dropped
+            // `Response` clone when it is garbage collected.
+            const [kept, cloned] = limited.body!.tee();
+            limited = new Response(kept, { headers: limited.headers });
+            return new Request(target.url, {
+              method: target.method,
+              headers: target.headers,
+              signal: target.signal,
+              body: cloned,
+              // @ts-expect-error Undici specific
+              duplex: "half",
+            });
+          }
+          // Re-apply the limit to the clone so it can't be used to read an
+          // unbounded body. A used or locked body keeps native semantics.
+          return limitRequestBody(target.clone() as T, maxRequestBodySize, options);
+        };
       }
       // Read from the original with `target` as the receiver (never the proxy):
       // `ServerRequest` getters and native `Request` methods reach for internal
