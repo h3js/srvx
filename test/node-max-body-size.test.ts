@@ -188,3 +188,45 @@ describe("node limitRequestBody _request escape hatch", () => {
     });
   }
 });
+
+// Real `ServerRequest`: once `body` is accessed, its own `clone()` cannot reach the
+// body stream the limiter holds.
+describe("node limitRequestBody clone()", () => {
+  async function run(
+    handler: (req: Request) => Promise<string>,
+    init: NonNullable<Parameters<typeof fetch>[1]>,
+  ): Promise<{ status: number; text: string }> {
+    const server = serve({
+      port: 0,
+      fetch: async (req) => {
+        try {
+          return new Response(await handler(req));
+        } catch (error: any) {
+          return new Response(error.code ?? `${error.name}: ${error.message}`, {
+            status: error.statusCode ?? 500,
+          });
+        }
+      },
+    });
+    await server.ready();
+    try {
+      const res = await fetch(server.url!, { method: "POST", ...init });
+      return { status: res.status, text: await res.text() };
+    } finally {
+      await server.close(true);
+    }
+  }
+
+  test("clone() works after checking `.body?.locked` on a real ServerRequest", async () => {
+    const res = await run(
+      async (req) => {
+        const limited = limitRequestBody(req, 1024);
+        if (limited.body?.locked) throw new Error("locked");
+        const clone = limited.clone();
+        return `${await clone.text()}|${await limited.text()}`;
+      },
+      { body: "hello" },
+    );
+    expect(res).toEqual({ status: 200, text: "hello|hello" });
+  });
+});
