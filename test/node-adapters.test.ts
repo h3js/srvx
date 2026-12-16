@@ -1,4 +1,4 @@
-import { createServer, ServerResponse } from "node:http";
+import { createServer, get as httpGet, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { connect, type AddressInfo } from "node:net";
 import http2 from "node:http2";
@@ -1685,6 +1685,45 @@ describe("FastResponse header dedup", () => {
     const cl = contentLengthEntries(headers);
     expect(cl).toHaveLength(1);
     expect(cl[0]).toEqual(["content-length", "5"]);
+  });
+
+  // A proxied upstream response can carry `transfer-encoding: chunked`. A
+  // derived content-length next to it is an invalid message (RFC 9112 §6.2)
+  // that strict parsers such as Node's llhttp reject.
+  test("does not derive Content-Length when Transfer-Encoding is set", () => {
+    const { headers } = new FastResponse('{"ok":true}', {
+      headers: { "content-type": "application/json", "Transfer-Encoding": "chunked" },
+    })._toNodeResponse();
+    expect(contentLengthEntries(headers)).toHaveLength(0);
+    expect(headerPairs(headers)).toContainEqual(["transfer-encoding", "chunked"]);
+  });
+
+  test("a string body with Transfer-Encoding is a valid HTTP/1.1 message", async () => {
+    const server = serve({
+      port: 0,
+      hostname: "localhost",
+      fetch: () =>
+        new FastResponse('{"ok":true}', {
+          headers: { "content-type": "application/json", "transfer-encoding": "chunked" },
+        }),
+    });
+    await server.ready();
+    try {
+      const { status, body } = await new Promise<{ status?: number; body: string }>(
+        (resolve, reject) => {
+          httpGet(server.url!, (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => (body += chunk));
+            res.on("end", () => resolve({ status: res.statusCode, body }));
+          }).on("error", reject);
+        },
+      );
+      expect(status).toBe(200);
+      expect(body).toBe('{"ok":true}');
+    } finally {
+      await server.close(true);
+    }
   });
 });
 
