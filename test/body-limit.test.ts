@@ -388,6 +388,23 @@ describe("limitRequestBody", () => {
     expect((await limited.formData()).get("note")).toBe("hello");
   });
 
+  test("clone() after `body` is accessed keeps the request metadata", async () => {
+    const limited = limitRequestBody(
+      new Request("http://localhost/", {
+        method: "POST",
+        body: "hello",
+        redirect: "manual",
+        referrerPolicy: "no-referrer",
+      }),
+      8,
+    );
+    void limited.body;
+    const clone = limited.clone();
+    expect(clone.redirect).toBe("manual");
+    expect(clone.referrerPolicy).toBe("no-referrer");
+    expect(await clone.text()).toBe("hello");
+  });
+
   test("clone() after the body was consumed still throws", async () => {
     const limited = limitRequestBody(bodyRequest("hello"), 8);
     await limited.text();

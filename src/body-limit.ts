@@ -151,14 +151,24 @@ export function limitRequestBody<T extends Request>(
             // `Response` clone when it is garbage collected.
             const [kept, cloned] = limited.body!.tee();
             limited = new Response(kept, { headers: limited.headers });
-            return new Request(target.url, {
-              method: target.method,
-              headers: target.headers,
-              signal: target.signal,
-              body: cloned,
-              // @ts-expect-error Undici specific
-              duplex: "half",
-            });
+            // A native request keeps its metadata (`redirect`, `cf`, ...) through
+            // `new Request(target, init)`. `ServerRequest` reads those fields from
+            // `_request`, which cannot wrap the locked body, so rebuild it like the
+            // `_request` trap does.
+            const init = { body: cloned, duplex: "half" } as RequestInit;
+            return "_request" in target
+              ? new Request(target.url, {
+                  method: target.method,
+                  headers: target.headers,
+                  signal: target.signal,
+                  ...init,
+                })
+              : new Request(target, {
+                  ...init,
+                  // A non-empty `init` resets these two.
+                  referrer: target.referrer,
+                  referrerPolicy: target.referrerPolicy,
+                });
           }
           // Re-apply the limit to the clone so it can't be used to read an
           // unbounded body. A used or locked body keeps native semantics.
