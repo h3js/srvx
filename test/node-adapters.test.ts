@@ -3642,7 +3642,10 @@ describe("forwarded fetch() response with a decoded body", () => {
   // Decodes a received body the way a client would, from the header it got.
   function decode(contentEncoding: string | undefined, buf: Buffer): Buffer {
     const codings = contentEncoding ? contentEncoding.split(",").map((c) => c.trim()) : [];
-    return codings.reduceRight((acc, coding) => decoders[coding]!(acc), buf);
+    return codings.reduceRight(
+      (acc, coding) => (coding === "" || coding === "identity" ? acc : decoders[coding]!(acc)),
+      buf,
+    );
   }
 
   async function withProxy(
@@ -3784,18 +3787,21 @@ describe("forwarded fetch() response with a decoded body", () => {
     );
   });
 
-  // The other codings, and which ones `fetch()` leaves encoded, differ between
-  // runtimes (and undici versions), so check that what the client receives
-  // decodes per its own headers, whichever way `fetch()` went.
+  // Which codings `fetch()` decodes differs between runtimes (and undici
+  // versions): e.g. Deno leaves `deflate` and `gzip, br` encoded, Bun decodes
+  // `gzip, identity`. So check that what the client receives decodes per its
+  // own headers, whichever way `fetch()` went.
   const codingCases = [
     ...Object.keys(encoders).map((coding) => [coding]),
     ["GZIP"],
     ["gzip", "br"],
+    ["gzip", "identity"],
+    ["gzip", ""],
     // Not decoded by `fetch()`: the body is forwarded as received.
     ["compress"],
     ["gzip", "compress"],
   ];
-  describe.skipIf(isDeno || isBun)("received body matches its headers", () => {
+  describe("received body matches its headers", () => {
     for (const codings of codingCases) {
       const contentEncoding = codings.join(", ");
       test(contentEncoding, async () => {

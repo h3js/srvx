@@ -2,6 +2,7 @@ import { type Readable as NodeReadable } from "node:stream";
 import type NodeHttp from "node:http";
 import type { NodeServerResponse } from "../../types.ts";
 import { disposeBody, type NodeResponse } from "./response.ts";
+import { isFetchDecoded } from "../../_fetch-decoded.ts";
 
 /**
  * Sends a web `Response` to a Node.js `ServerResponse`.
@@ -168,57 +169,6 @@ function _sendNodeResponse(
   writeHead(nodeRes, webRes.status, webRes.statusText, rawHeaders);
 
   return webRes.body ? streamBody(webRes.body, nodeRes) : endNodeResponse(nodeRes, detached);
-}
-
-/**
- * Whether `webRes` is a `fetch()` response whose body `fetch()` decoded.
- *
- * `fetch()` decodes a compressed body but keeps the upstream's
- * `content-encoding` and `content-length`, so forwarding them would label the
- * decoded bytes as compressed and frame them with the compressed length. Only
- * `fetch()` (and its clones) sets `url`. A HEAD or null-body response has no
- * body, so its headers still describe the upstream's and stay.
- *
- * Mirrors undici: it decodes only when it supports every coding, and passes the
- * body through untouched otherwise (e.g. `compress`), headers and all.
- */
-function isFetchDecoded(webRes: Response): boolean {
-  if (!webRes.url || !webRes.body) {
-    return false;
-  }
-  const contentEncoding = webRes.headers.get("content-encoding");
-  if (!contentEncoding) {
-    return false;
-  }
-  for (const coding of contentEncoding.toLowerCase().split(",")) {
-    switch (coding.trim()) {
-      case "gzip":
-      case "x-gzip":
-      case "deflate":
-      case "br":
-        break;
-      case "zstd":
-        if (fetchDecodesZstd()) {
-          break;
-        }
-        return false;
-      default:
-        return false;
-    }
-  }
-  return true;
-}
-
-let _fetchDecodesZstd: boolean | undefined;
-
-// undici decodes zstd from v7.11 (Node 24.4). Unknown (e.g. Bun or Deno
-// node-compat): assume it does not, as before.
-function fetchDecodesZstd(): boolean {
-  if (_fetchDecodesZstd === undefined) {
-    const [major, minor] = (globalThis.process?.versions?.undici || "0.0").split(".").map(Number);
-    _fetchDecodesZstd = major > 7 || (major === 7 && minor >= 11);
-  }
-  return _fetchDecodesZstd;
 }
 
 // The handler already ended the response, so there is nothing left to write.

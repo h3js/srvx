@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import http from "node:http";
 import http2 from "node:http2";
 import net from "node:net";
+import zlib from "node:zlib";
 
 export function addTests(opts: {
   url: (path: string) => string;
@@ -301,6 +302,42 @@ export function addTests(opts: {
         expect(await res.text()).toBe("node-response from middleware");
       });
     });
+  });
+
+  // `fetch()` decodes a compressed body but keeps the upstream's
+  // `content-encoding` and `content-length`; forwarded as-is, they would label
+  // the decoded bytes as compressed. Not over HTTP/2 (TLS): the handler fetches
+  // from its own server, which would not trust the test certificate.
+  describe.skipIf(opts.http2)("forwarded fetch() response", () => {
+    const decoders: Record<string, (buf: Buffer) => Buffer> = {
+      gzip: zlib.gunzipSync,
+      deflate: zlib.inflateSync,
+      br: zlib.brotliDecompressSync,
+    };
+    for (const coding of ["gzip", "br", "deflate", "gzip,br"]) {
+      test(`received ${coding} body matches its headers`, async () => {
+        // A raw client: no decompression, so it sees exactly what was sent.
+        const res = await new Promise<http.IncomingMessage & { body: Buffer }>(
+          (resolve, reject) => {
+            http
+              .get(url(`/fetch-encoded?coding=${coding}`), { agent: false }, (res) => {
+                const chunks: Buffer[] = [];
+                res.on("data", (chunk) => chunks.push(chunk));
+                res.on("end", () => resolve(Object.assign(res, { body: Buffer.concat(chunks) })));
+                res.on("error", reject);
+              })
+              .on("error", reject);
+          },
+        );
+        expect(res.statusCode).toBe(200);
+        if (res.headers["content-length"] !== undefined) {
+          expect(res.headers["content-length"]).toBe(String(res.body.length));
+        }
+        const received = res.headers["content-encoding"]?.split(",").map((c) => c.trim()) || [];
+        const decoded = received.reduceRight((acc, c) => decoders[c]!(acc), res.body);
+        expect(decoded.toString()).toBe("hello ".repeat(1000));
+      });
+    }
   });
 
   describe("response cloning", () => {
