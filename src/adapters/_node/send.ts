@@ -2,6 +2,7 @@ import { type Readable as NodeReadable } from "node:stream";
 import type NodeHttp from "node:http";
 import type { NodeServerResponse } from "../../types.ts";
 import { disposeBody, type NodeResponse } from "./response.ts";
+import { isFetchDecoded } from "../../_fetch-decoded.ts";
 
 /**
  * Sends a web `Response` to a Node.js `ServerResponse`.
@@ -157,8 +158,12 @@ function _sendNodeResponse(
     return endNodeResponse(nodeRes, detached);
   }
 
+  const decoded = isFetchDecoded(webRes);
   const rawHeaders: string[] = [];
   for (const [key, value] of webRes.headers) {
+    if (decoded && (key === "content-length" || (key === "content-encoding" && decoded === true))) {
+      continue;
+    }
     rawHeaders.push(key, value);
   }
   writeHead(nodeRes, webRes.status, webRes.statusText, rawHeaders);

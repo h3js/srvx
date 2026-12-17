@@ -1,4 +1,21 @@
-import { createServer, get as httpGet, ServerResponse } from "node:http";
+import {
+  Agent as HttpAgent,
+  createServer,
+  get as httpGet,
+  request as httpRequest,
+  ServerResponse,
+  type IncomingMessage,
+} from "node:http";
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  deflateSync,
+  gunzipSync,
+  gzipSync,
+  inflateSync,
+  zstdCompressSync,
+  zstdDecompressSync,
+} from "node:zlib";
 import { Readable } from "node:stream";
 import { connect, type AddressInfo } from "node:net";
 import http2 from "node:http2";
@@ -3596,5 +3613,263 @@ describe("isValidHost agrees with the runtime's URL parser", () => {
   test.each(HOST_PARSER_AGREEMENT_CASES)("%s", (host) => {
     expect(isValidHost(host)).toBe(URL.canParse(`http://${host}`));
     expect(isValidHost(host)).toBe(URL.canParse(`http://${host}`));
+  });
+});
+
+// `fetch()` decodes a compressed body but keeps the upstream's
+// `content-encoding` and `content-length`, so forwarding them as-is labels the
+// decoded bytes as compressed and frames them with the compressed length.
+describe("forwarded fetch() response with a decoded body", () => {
+  const plain = Buffer.from("hello ".repeat(1000));
+  const encoders: Record<string, (buf: Buffer) => Buffer> = {
+    gzip: gzipSync,
+    "x-gzip": gzipSync,
+    deflate: deflateSync,
+    br: brotliCompressSync,
+  };
+  if (typeof zstdCompressSync === "function") {
+    encoders.zstd = zstdCompressSync;
+  }
+  const decoders: Record<string, (buf: Buffer) => Buffer> = {
+    gzip: gunzipSync,
+    "x-gzip": gunzipSync,
+    deflate: inflateSync,
+    br: brotliDecompressSync,
+    ...(typeof zstdDecompressSync === "function" ? { zstd: zstdDecompressSync } : {}),
+  };
+  function encode(codings: string[], buf: Buffer): Buffer {
+    return codings.reduce((acc, coding) => encoders[coding]?.(acc) ?? acc, buf);
+  }
+  // Decodes a received body the way a client would, from the header it got.
+  function decode(contentEncoding: string | undefined, buf: Buffer): Buffer {
+    const codings = contentEncoding ? contentEncoding.split(",").map((c) => c.trim()) : [];
+    return codings.reduceRight(
+      (acc, coding) => (coding === "" || coding === "identity" ? acc : decoders[coding]!(acc)),
+      buf,
+    );
+  }
+
+  async function withProxy(
+    upstream: (req: IncomingMessage) => {
+      headers: Record<string, string | number>;
+      body?: Buffer;
+    },
+    handler: (upstreamURL: string, req: Request) => Response | Promise<Response>,
+    run: (url: string) => Promise<void>,
+  ) {
+    const up = createServer((req, res) => {
+      const { headers, body } = upstream(req);
+      res.writeHead(200, headers);
+      res.end(req.method === "HEAD" ? undefined : body);
+    });
+    await new Promise<void>((resolve) => up.listen(0, "127.0.0.1", resolve));
+    const upstreamURL = `http://127.0.0.1:${(up.address() as AddressInfo).port}/`;
+    const server = serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      silent: true,
+      fetch: (req) => handler(upstreamURL, req),
+    });
+    await server.ready();
+    try {
+      await run(server.url!);
+    } finally {
+      await server.close(true);
+      up.close();
+    }
+  }
+
+  // A raw client: no decompression, so it sees exactly what was sent.
+  function request(url: string, method = "GET", agent: HttpAgent | false = false) {
+    return new Promise<{ status?: number; headers: Record<string, any>; body: Buffer }>(
+      (resolve, reject) => {
+        const req = httpRequest(url, { method, agent }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () =>
+            resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }),
+          );
+          res.on("error", reject);
+        });
+        req.on("error", reject);
+        req.end();
+      },
+    );
+  }
+
+  const gzipUpstream = () => {
+    const body = gzipSync(plain);
+    return {
+      headers: { "content-encoding": "gzip", "content-length": body.length, "x-up": "1" },
+      body,
+    };
+  };
+
+  // On Bun, srvx keeps content-encoding and drops only content-length: a body
+  // `fetch(url, { decompress: false })` left encoded looks the same as a
+  // decoded one, and that option is how Bun proxies a compressed body.
+  const testDecoded = test.skipIf(isBun);
+
+  test.runIf(isBun)("on Bun, keeps content-encoding for decompress: false", async () => {
+    await withProxy(
+      gzipUpstream,
+      (url) => fetch(url, { decompress: false } as RequestInit),
+      async (url) => {
+        const res = await request(url);
+        expect(res.headers["content-encoding"]).toBe("gzip");
+        expect(res.headers["content-length"]).toBeUndefined();
+        expect(gunzipSync(res.body).equals(plain)).toBe(true);
+      },
+    );
+  });
+
+  test.runIf(isBun)("on Bun, a decoded body keeps the connection usable", async () => {
+    const agent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
+    try {
+      await withProxy(
+        gzipUpstream,
+        (url) => fetch(url),
+        async (url) => {
+          for (let i = 0; i < 2; i++) {
+            const res = await request(url, "GET", agent);
+            expect(res.status).toBe(200);
+            expect(res.headers["content-length"]).toBeUndefined();
+            expect(res.body.equals(plain)).toBe(true);
+          }
+        },
+      );
+    } finally {
+      agent.destroy();
+    }
+  });
+
+  testDecoded("drops content-encoding and content-length of a decoded body", async () => {
+    await withProxy(
+      gzipUpstream,
+      (url) => fetch(url),
+      async (url) => {
+        const res = await request(url);
+        expect(res.status).toBe(200);
+        expect(res.headers["x-up"]).toBe("1");
+        expect(res.headers["content-encoding"]).toBeUndefined();
+        expect(res.headers["content-length"]).toBeUndefined();
+        expect(res.body.equals(plain)).toBe(true);
+      },
+    );
+  });
+
+  testDecoded("a fetch() client gets the body over a reused connection", async () => {
+    await withProxy(
+      gzipUpstream,
+      (url) => fetch(url),
+      async (url) => {
+        for (let i = 0; i < 2; i++) {
+          const res = await fetch(url);
+          expect(await res.text()).toBe(plain.toString());
+        }
+      },
+    );
+  });
+
+  testDecoded("a clone keeps its url and is handled the same", async () => {
+    await withProxy(
+      gzipUpstream,
+      async (url) => (await fetch(url)).clone(),
+      async (url) => {
+        const res = await request(url);
+        expect(res.headers["content-encoding"]).toBeUndefined();
+        expect(res.body.equals(plain)).toBe(true);
+      },
+    );
+  });
+
+  test("keeps both headers for a HEAD response, which has no body", async () => {
+    const gz = gzipSync(plain);
+    await withProxy(
+      gzipUpstream,
+      (url, req) => fetch(url, { method: req.method }),
+      async (url) => {
+        const res = await request(url, "HEAD");
+        expect(res.status).toBe(200);
+        expect(res.headers["content-encoding"]).toBe("gzip");
+        expect(res.headers["content-length"]).toBe(String(gz.length));
+      },
+    );
+  });
+
+  test("keeps content-length of an uncompressed body", async () => {
+    await withProxy(
+      () => ({ headers: { "content-length": plain.length }, body: plain }),
+      (url) => fetch(url),
+      async (url) => {
+        const res = await request(url);
+        expect(res.headers["content-length"]).toBe(String(plain.length));
+        expect(res.body.equals(plain)).toBe(true);
+      },
+    );
+  });
+
+  test("keeps both headers of a compressed body not from fetch()", async () => {
+    const gz = gzipSync(plain);
+    await withProxy(
+      gzipUpstream,
+      () =>
+        new Response(gz, {
+          headers: { "content-encoding": "gzip", "content-length": String(gz.length) },
+        }),
+      async (url) => {
+        const res = await request(url);
+        expect(res.headers["content-encoding"]).toBe("gzip");
+        expect(res.headers["content-length"]).toBe(String(gz.length));
+        expect(res.body.equals(gz)).toBe(true);
+      },
+    );
+  });
+
+  // Which codings `fetch()` decodes differs between runtimes (and undici
+  // versions): e.g. Deno leaves `deflate` and `gzip, br` encoded. So check that
+  // what the client receives decodes per its own headers, whichever way
+  // `fetch()` went.
+  const codingCases = [
+    ...Object.keys(encoders).map((coding) => [coding]),
+    ["GZIP"],
+    ["gzip", "br"],
+    ["gzip", "identity"],
+    ["gzip", ""],
+    // Not decoded by `fetch()`: the body is forwarded as received.
+    ["compress"],
+    ["gzip", "compress"],
+  ];
+  // On Bun, only a body `decompress: false` left encoded is labelled right.
+  describe("received body matches its headers", () => {
+    for (const codings of codingCases) {
+      const contentEncoding = codings.join(", ");
+      test(contentEncoding, async () => {
+        const body = encode(
+          codings.map((c) => c.toLowerCase()),
+          plain,
+        );
+        await withProxy(
+          () => ({
+            headers: { "content-encoding": contentEncoding, "content-length": body.length },
+            body,
+          }),
+          (url) => fetch(url, isBun ? ({ decompress: false } as RequestInit) : undefined),
+          async (url) => {
+            const res = await request(url);
+            const received = res.headers["content-encoding"];
+            if (res.headers["content-length"] !== undefined) {
+              expect(res.headers["content-length"]).toBe(String(res.body.length));
+            }
+            if (codings.includes("compress")) {
+              expect(received).toBe(contentEncoding);
+              expect(res.body.equals(body)).toBe(true);
+            } else {
+              expect(decode(received?.toLowerCase(), res.body).equals(plain)).toBe(true);
+            }
+          },
+        );
+      });
+    }
   });
 });

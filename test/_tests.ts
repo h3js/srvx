@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import http from "node:http";
 import http2 from "node:http2";
 import net from "node:net";
+import zlib from "node:zlib";
 
 export function addTests(opts: {
   url: (path: string) => string;
@@ -301,6 +302,50 @@ export function addTests(opts: {
         expect(await res.text()).toBe("node-response from middleware");
       });
     });
+  });
+
+  // `fetch()` decodes a compressed body but keeps the upstream's
+  // `content-encoding` and `content-length`; forwarded as-is, they would label
+  // the decoded bytes as compressed. Not over HTTP/2 (TLS): the handler fetches
+  // from its own server, which would not trust the test certificate.
+  describe.skipIf(opts.http2)("forwarded fetch() response", () => {
+    const decoders: Record<string, (buf: Buffer) => Buffer> = {
+      gzip: zlib.gunzipSync,
+      deflate: zlib.inflateSync,
+      br: zlib.brotliDecompressSync,
+    };
+    const cases = ["gzip", "br", "deflate", "gzip,br"].flatMap((coding) => [
+      { coding, query: "", name: coding },
+      { coding, query: "&decompress=false", name: `${coding} (decompress: false)` },
+    ]);
+    // On Bun, srvx keeps content-encoding: a body `fetch(url, { decompress: false })`
+    // left encoded looks the same as a decoded one, and that option is how Bun
+    // proxies a compressed body. So only `decompress: false` works there.
+    const isBunRuntime = opts.runtime === "bun" || opts.runtime === "bun-node-compat";
+    for (const { coding, query, name } of cases) {
+      test.skipIf(isBunRuntime && !query)(`received ${name} body matches its headers`, async () => {
+        // A raw client: no decompression, so it sees exactly what was sent.
+        const res = await new Promise<http.IncomingMessage & { body: Buffer }>(
+          (resolve, reject) => {
+            http
+              .get(url(`/fetch-encoded?coding=${coding}${query}`), { agent: false }, (res) => {
+                const chunks: Buffer[] = [];
+                res.on("data", (chunk) => chunks.push(chunk));
+                res.on("end", () => resolve(Object.assign(res, { body: Buffer.concat(chunks) })));
+                res.on("error", reject);
+              })
+              .on("error", reject);
+          },
+        );
+        expect(res.statusCode).toBe(200);
+        if (res.headers["content-length"] !== undefined) {
+          expect(res.headers["content-length"]).toBe(String(res.body.length));
+        }
+        const received = res.headers["content-encoding"]?.split(",").map((c) => c.trim()) || [];
+        const decoded = received.reduceRight((acc, c) => decoders[c]!(acc), res.body);
+        expect(decoded.toString()).toBe("hello ".repeat(1000));
+      });
+    }
   });
 
   describe("response cloning", () => {

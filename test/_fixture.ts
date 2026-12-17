@@ -1,4 +1,5 @@
 import { inspect } from "node:util";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import type { ServerOptions } from "../src/types.ts";
 // srvx's node-adapter `FastResponse`. Returned by handlers/middleware that
 // resolve srvx's `node` export condition; the bun/deno adapters must normalize
@@ -76,6 +77,29 @@ export const fixture: (
       switch (url.pathname) {
         case "/": {
           return new _Response("ok");
+        }
+        case "/fetch-encoded/upstream": {
+          const coding = url.searchParams.get("coding")!;
+          const encoders: Record<string, (buf: Uint8Array) => Uint8Array> = {
+            gzip: gzipSync,
+            deflate: deflateSync,
+            br: brotliCompressSync,
+          };
+          const body = coding
+            .split(",")
+            .reduce(
+              (acc, c) => encoders[c.trim()]!(acc),
+              new TextEncoder().encode("hello ".repeat(1000)) as Uint8Array,
+            );
+          return new _Response(body as BodyInit, { headers: { "content-encoding": coding } });
+        }
+        case "/fetch-encoded": {
+          // Forwards a `fetch()` response, whose body `fetch()` may have decoded.
+          // `decompress: false` is Bun's (only Bun's) way to keep it encoded.
+          return fetch(
+            new URL(`/fetch-encoded/upstream${url.search}`, url),
+            url.searchParams.has("decompress") ? ({ decompress: false } as RequestInit) : undefined,
+          );
         }
         case "/headers": {
           // Trigger Node.js writeHead slowpath to reproduce https://github.com/h3js/srvx/pull/40
