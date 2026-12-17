@@ -9,7 +9,6 @@ import {
   toNativeResponse,
 } from "../_utils.ts";
 import { wrapFetch } from "../_middleware.ts";
-import { isFetchDecoded, withoutEncodingHeaders } from "../_fetch-decoded.ts";
 import { gracefulShutdownPlugin } from "../_plugins.ts";
 import { trustProxyPlugin } from "../_trust-proxy.ts";
 
@@ -72,7 +71,9 @@ class BunServer implements Server<BunFetchHandler> {
           },
         },
       });
-      return toBunResponse(fetchHandler(request));
+      // Bun.serve strictly requires a native Response; normalize node-adapter
+      // NodeResponse (see toNativeResponse). Cheap no-op for native responses.
+      return toNativeResponse(fetchHandler(request));
     };
 
     const tls = resolveTLSOptions(this.options);
@@ -133,24 +134,4 @@ class BunServer implements Server<BunFetchHandler> {
   async close(closeAll?: boolean): Promise<void> {
     await Promise.all([this.#wait?.wait(), Promise.resolve(this.bun?.server?.stop(closeAll))]);
   }
-}
-
-function toBunResponse(res: Response | Promise<Response>): Response | Promise<Response> {
-  if (typeof (res as Promise<Response> | undefined)?.then === "function") {
-    return (res as Promise<Response>).then(toBunResponse);
-  }
-  // Bun.serve strictly requires a native Response; normalize node-adapter
-  // NodeResponse (see toNativeResponse). Cheap no-op for native responses.
-  res = toNativeResponse(res) as Response;
-  // Bun.serve recomputes `content-length` of a returned `fetch()` response whose
-  // body `fetch()` decoded, but keeps its `content-encoding`, labelling the
-  // decoded bytes as compressed (Deno.serve drops both).
-  if (!res || !isFetchDecoded(res)) {
-    return res;
-  }
-  return new Response(res.body, {
-    status: res.status,
-    statusText: res.statusText,
-    headers: withoutEncodingHeaders(res),
-  });
 }

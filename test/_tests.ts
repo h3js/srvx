@@ -314,13 +314,21 @@ export function addTests(opts: {
       deflate: zlib.inflateSync,
       br: zlib.brotliDecompressSync,
     };
-    for (const coding of ["gzip", "br", "deflate", "gzip,br"]) {
-      test(`received ${coding} body matches its headers`, async () => {
+    const cases = ["gzip", "br", "deflate", "gzip,br"].flatMap((coding) => [
+      { coding, query: "", name: coding },
+      { coding, query: "&decompress=false", name: `${coding} (decompress: false)` },
+    ]);
+    // On Bun, srvx keeps both headers: a body `fetch(url, { decompress: false })`
+    // left encoded looks the same as a decoded one, and that option is how Bun
+    // proxies a compressed body. So only `decompress: false` works there.
+    const isBunRuntime = opts.runtime === "bun" || opts.runtime === "bun-node-compat";
+    for (const { coding, query, name } of cases) {
+      test.skipIf(isBunRuntime && !query)(`received ${name} body matches its headers`, async () => {
         // A raw client: no decompression, so it sees exactly what was sent.
         const res = await new Promise<http.IncomingMessage & { body: Buffer }>(
           (resolve, reject) => {
             http
-              .get(url(`/fetch-encoded?coding=${coding}`), { agent: false }, (res) => {
+              .get(url(`/fetch-encoded?coding=${coding}${query}`), { agent: false }, (res) => {
                 const chunks: Buffer[] = [];
                 res.on("data", (chunk) => chunks.push(chunk));
                 res.on("end", () => resolve(Object.assign(res, { body: Buffer.concat(chunks) })));

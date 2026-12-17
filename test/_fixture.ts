@@ -95,7 +95,11 @@ export const fixture: (
         }
         case "/fetch-encoded": {
           // Forwards a `fetch()` response, whose body `fetch()` may have decoded.
-          return fetch(new URL(`/fetch-encoded/upstream${url.search}`, url));
+          // `decompress: false` is Bun's (only Bun's) way to keep it encoded.
+          return fetch(
+            new URL(`/fetch-encoded/upstream${url.search}`, url),
+            url.searchParams.has("decompress") ? ({ decompress: false } as RequestInit) : undefined,
+          );
         }
         case "/headers": {
           // Trigger Node.js writeHead slowpath to reproduce https://github.com/h3js/srvx/pull/40

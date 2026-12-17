@@ -1,6 +1,6 @@
 /**
  * Whether `res` is a `fetch()` response whose body the runtime's `fetch()`
- * decoded.
+ * decoded (never on Bun, see `detectDecoder`).
  *
  * `fetch()` decodes a compressed body but keeps the upstream's
  * `content-encoding` and `content-length`, so forwarding them would label the
@@ -23,23 +23,16 @@ export function isFetchDecoded(res: Response): boolean {
   return _decodes(contentEncoding.toLowerCase().split(","));
 }
 
-/**
- * The headers of a `fetch()` response whose body was decoded, minus the two
- * that describe the encoded body.
- */
-export function withoutEncodingHeaders(res: Response): Headers {
-  const headers = new Headers(res.headers);
-  headers.delete("content-encoding");
-  headers.delete("content-length");
-  return headers;
-}
-
 let _decodes: ((codings: string[]) => boolean) | undefined;
 
 function detectDecoder(): (codings: string[]) => boolean {
   const versions = globalThis.process?.versions;
   if (versions?.bun) {
-    return bunDecodes;
+    // Bun's `fetch(url, { decompress: false })` returns the body still encoded,
+    // headers and all, and nothing on the response tells it apart from a
+    // decoded one. That option is how Bun proxies a compressed body, so keep
+    // the headers on Bun.
+    return () => false;
   }
   if (versions?.deno) {
     return denoDecodes;
@@ -77,36 +70,6 @@ export function undiciDecodes(codings: string[], zstd: boolean): boolean {
     }
   }
   return true;
-}
-
-// Bun: decodes exactly one coding, ignoring `identity` and empty tokens, and
-// passes several (e.g. `gzip, br`) through untouched.
-/** @internal */
-export function bunDecodes(codings: string[]): boolean {
-  let decoded = false;
-  for (const coding of codings) {
-    switch (coding.trim()) {
-      case "":
-      case "identity": {
-        break;
-      }
-      case "gzip":
-      case "x-gzip":
-      case "deflate":
-      case "br":
-      case "zstd": {
-        if (decoded) {
-          return false;
-        }
-        decoded = true;
-        break;
-      }
-      default: {
-        return false;
-      }
-    }
-  }
-  return decoded;
 }
 
 // Deno: decodes a single `gzip` or `br`, and nothing else (not `x-gzip`,
