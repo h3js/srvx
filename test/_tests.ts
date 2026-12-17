@@ -318,7 +318,7 @@ export function addTests(opts: {
       { coding, query: "", name: coding },
       { coding, query: "&decompress=false", name: `${coding} (decompress: false)` },
     ]);
-    // On Bun, srvx keeps both headers: a body `fetch(url, { decompress: false })`
+    // On Bun, srvx keeps content-encoding: a body `fetch(url, { decompress: false })`
     // left encoded looks the same as a decoded one, and that option is how Bun
     // proxies a compressed body. So only `decompress: false` works there.
     const isBunRuntime = opts.runtime === "bun" || opts.runtime === "bun-node-compat";

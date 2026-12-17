@@ -161,7 +161,7 @@ function _sendNodeResponse(
   const decoded = isFetchDecoded(webRes);
   const rawHeaders: string[] = [];
   for (const [key, value] of webRes.headers) {
-    if (decoded && (key === "content-encoding" || key === "content-length")) {
+    if (decoded && (key === "content-length" || (key === "content-encoding" && decoded === true))) {
       continue;
     }
     rawHeaders.push(key, value);
