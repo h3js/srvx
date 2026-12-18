@@ -2154,6 +2154,37 @@ describe("[AWS Lambda] Request Utils", () => {
       expect(await response.text()).toBe("Internal Server Error");
     });
 
+    test("should handle null-body status responses (204, 205, 304) with empty string body", async () => {
+      for (const statusCode of [204, 205, 304]) {
+        const handler: AWSLambdaHandler = vi.fn().mockResolvedValue({
+          statusCode,
+          headers: { "x-status": String(statusCode) },
+          body: "",
+        });
+
+        const response = await invokeLambdaHandler(
+          handler,
+          new Request("https://api.example.com/"),
+        );
+
+        expect(response.status).toBe(statusCode);
+        expect(response.headers.get("x-status")).toBe(String(statusCode));
+        expect(response.body).toBeNull();
+      }
+    });
+
+    test("should round-trip 204 responses through toLambdaHandler and invokeLambdaHandler", async () => {
+      const handler = toLambdaHandler({
+        fetch: () => new Response(null, { status: 204, headers: { "x-empty": "1" } }),
+      });
+
+      const response = await invokeLambdaHandler(handler, new Request("https://api.example.com/"));
+
+      expect(response.status).toBe(204);
+      expect(response.headers.get("x-empty")).toBe("1");
+      expect(response.body).toBeNull();
+    });
+
     test("should handle multiValueHeaders from handler (v1)", async () => {
       const handler: AWSLambdaHandler = vi.fn().mockResolvedValue({
         statusCode: 200,

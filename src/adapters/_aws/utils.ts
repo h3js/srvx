@@ -1,3 +1,4 @@
+import { isNullBodyStatus } from "../../_utils.ts";
 import type { ServerRequest } from "../../types.ts";
 import type { TrustProxyOption } from "../../_trust-proxy.ts";
 import {
@@ -746,17 +747,17 @@ export function awsResultToResponse(result: AwsLambdaResult): Response {
     }
   }
 
-  // Handle body
+  const statusCode = typeof result.statusCode === "number" ? result.statusCode : 200;
+
+  // Handle body (null-body statuses like 204/205/304 reject any non-null body, including "")
   let body: ResponseBody | undefined;
-  if (typeof result.body === "string") {
+  if (!isNullBodyStatus(statusCode) && typeof result.body === "string") {
     if (result.isBase64Encoded) {
       body = Buffer.from(result.body, "base64");
     } else {
       body = result.body;
     }
   }
-
-  const statusCode = typeof result.statusCode === "number" ? result.statusCode : 200;
 
   return new Response(body, {
     status: statusCode,
