@@ -1,5 +1,37 @@
 # Changelog
 
+## v1.0.11
+
+[compare changes](https://github.com/h3js/srvx/compare/v1.0.10...v1.0.11)
+
+### 🩹 Fixes
+
+- **url:** Return an empty `search` for a request target ending in `?` ([#391](https://github.com/h3js/srvx/pull/391))
+- Allow clone() after the limited body is accessed ([#392](https://github.com/h3js/srvx/pull/392))
+- **node:** Handle forwarded `transfer-encoding` and HTTP/2 connection headers ([#393](https://github.com/h3js/srvx/pull/393))
+- Drop `content-encoding` and `content-length` of a body `fetch()` decoded ([#395](https://github.com/h3js/srvx/pull/395))
+- **bun, deno:** Unwrap nested `NodeResponse` ([#398](https://github.com/h3js/srvx/pull/398))
+- Remove the force-close listener after shutdown ([#396](https://github.com/h3js/srvx/pull/396))
+- **url:** Keep FastURL searchParams live inside forEach ([#397](https://github.com/h3js/srvx/pull/397))
+- **node:** Reject request targets with a malformed authority or a fragment ([7f322ec](https://github.com/h3js/srvx/commit/7f322ec))
+- **node:** Release response bodies when the client disconnects ([e500dc9](https://github.com/h3js/srvx/commit/e500dc9))
+- Report IPv4-mapped IPv6 clients as plain IPv4 in `request.ip` ([#401](https://github.com/h3js/srvx/pull/401))
+- **node:** Send the derived `content-type` of `FastResponse` on Bun ([#399](https://github.com/h3js/srvx/pull/399))
+
+### ✅ Tests
+
+- **server:** Cover force-close at shutdown deadline ([#390](https://github.com/h3js/srvx/pull/390))
+
+### ❤️ Contributors
+
+- Pi0x <x@pi0.io>
+- Pooya Parsa ([@pi0](https://github.com/pi0))
+- Akinfenwa Obaseyi ([@obaseyi2](https://github.com/obaseyi2))
+- Benjamin Canac ([@benjamincanac](https://github.com/benjamincanac))
+- Harlan Wilton <harlan@harlanzw.com>
+- Santosh Revant Tanugula ([@santoshtanugula](https://github.com/santoshtanugula))
+- Chrishimm ([@chrishimm](https://github.com/chrishimm))
+
 ## v1.0.10
 
 [compare changes](https://github.com/h3js/srvx/compare/v1.0.9...v1.0.10)
