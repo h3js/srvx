@@ -2015,6 +2015,14 @@ describe("derived content-type is sent", () => {
         return res;
       },
     ],
+    [
+      "FastResponse copied with new headers after reading .body",
+      (body, init) => {
+        const res = new FastResponse(body, init);
+        void res.body;
+        return res._withHeaders(new Headers(res.headers));
+      },
+    ],
   ];
 
   const send = async (create: () => Response) => {

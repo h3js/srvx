@@ -241,11 +241,16 @@ export const NodeResponse: {
       if (nullBody) {
         disposeBody(body);
       }
-      return new NodeResponse(nullBody ? null : body, {
+      const copy = new NodeResponse(nullBody ? null : body, {
         status: this.status,
         statusText: this.statusText,
         headers,
       });
+      if (!nullBody) {
+        // The body may now be a stream, which has no type of its own.
+        copy.#contentType = this.#contentType;
+      }
+      return copy;
     }
 
     _toNodeResponse() {
@@ -275,6 +280,7 @@ export const NodeResponse: {
         // `content-length: 0`, matching native `Response("")`.
         if (this.#body instanceof ReadableStream) {
           body = this.#body;
+          contentType = this.#contentType;
         } else if (typeof this.#body === "string") {
           body = this.#body;
           contentType = "text/plain; charset=UTF-8";
