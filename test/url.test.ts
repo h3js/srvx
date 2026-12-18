@@ -163,6 +163,21 @@ describe("FastURL", () => {
       ]);
     });
 
+    test("forEach exposes the live searchParams object to the callback", () => {
+      const url = new FastURL("/p?a=1");
+      const params = url.searchParams;
+      const seen: string[] = [];
+
+      params.forEach((value, key, current) => {
+        expect(current).toBe(params);
+        seen.push(`${key}=${value}`);
+        if (key === "a") current.append("b", "2");
+      });
+
+      expect(seen).toEqual(["a=1", "b=2"]);
+      expect(url.search).toBe("?a=1&b=2");
+    });
+
     test("delete/has with value argument match native", () => {
       const std = new URL("http://localhost/p?a=1&a=2&b=3");
       const url = new FastURL("/p?a=1&a=2&b=3");

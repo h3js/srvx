@@ -141,6 +141,19 @@ export const FastURL: { new (url: string | URLInit): URL & { _url: URL } } =
       sort(): void {
         this.#mutable().sort();
       }
+
+      forEach(
+        callback: (value: string, key: string, parent: globalThis.URLSearchParams) => void,
+        thisArg?: any,
+      ): void {
+        if (typeof callback !== "function") {
+          throw new TypeError("URLSearchParams.forEach requires a callback");
+        }
+        // The callback can mutate the URL while iteration is in progress.
+        this.#mutable().forEach((value, key) =>
+          Reflect.apply(callback, thisArg, [value, key, this]),
+        );
+      }
     } as any;
 
     lazyInherit(FastURLSearchParams.prototype, NativeSearchParams.prototype, "_params");
