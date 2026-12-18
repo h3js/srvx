@@ -1,4 +1,5 @@
 import type { Server, ServerOptions } from "../types.ts";
+import { normalizeIP } from "../_ip.ts";
 import { wrapFetch } from "../_middleware.ts";
 import { errorPlugin } from "../_plugins.ts";
 
@@ -51,7 +52,7 @@ class BunnyServer implements Server {
         ip: {
           enumerable: true,
           get() {
-            return request.headers.get("x-real-ip");
+            return normalizeIP(request.headers.get("x-real-ip"));
           },
         },
       });

@@ -736,7 +736,7 @@ describe("[AWS Lambda] Request Utils", () => {
           expect(ipOf("1.2.3.4:8080")).toBe("1.2.3.4");
           expect(ipOf("[2001:db8::1]:8080")).toBe("2001:db8::1");
           expect(ipOf("2001:db8::1")).toBe("2001:db8::1");
-          expect(ipOf("::ffff:1.2.3.4")).toBe("::ffff:1.2.3.4");
+          expect(ipOf("::ffff:1.2.3.4")).toBe("1.2.3.4");
           expect(ipOf("1.1.1.1, 2.2.2.2:443", ["2.2.2.2"])).toBe("1.1.1.1");
         });
 

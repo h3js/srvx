@@ -8,6 +8,7 @@ import {
   createWaitUntil,
   toNativeResponse,
 } from "../_utils.ts";
+import { normalizeIP } from "../_ip.ts";
 import { wrapFetch } from "../_middleware.ts";
 import { gracefulShutdownPlugin } from "../_plugins.ts";
 import { trustProxyPlugin } from "../_trust-proxy.ts";
@@ -67,7 +68,7 @@ class BunServer implements Server<BunFetchHandler> {
           // `X-Forwarded-For` when the peer is trusted.
           configurable: true,
           get() {
-            return server?.requestIP(request as Request)?.address;
+            return normalizeIP(server?.requestIP(request as Request)?.address);
           },
         },
       });

@@ -1,6 +1,7 @@
 import type { CloudflareFetchHandler, Server, ServerOptions } from "../types.ts";
 import type { CloudflareExecutionContext } from "../types/cloudflare.ts";
 import type { ServiceWorkerFetchEvent } from "../types/service-worker.ts";
+import { normalizeIP } from "../_ip.ts";
 import { wrapFetch } from "../_middleware.ts";
 import { errorPlugin } from "../_plugins.ts";
 
@@ -56,7 +57,7 @@ class CloudflareServer implements Server<CloudflareFetchHandler> {
           // bun/deno adapters.
           configurable: true,
           get() {
-            return request.headers.get("cf-connecting-ip");
+            return normalizeIP(request.headers.get("cf-connecting-ip"));
           },
         },
       });

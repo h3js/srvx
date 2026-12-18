@@ -1,4 +1,5 @@
 import type { ServerPlugin, ServerRequest } from "./types.ts";
+import { normalizeIP } from "./_ip.ts";
 
 /**
  * Controls whether `X-Forwarded-*` headers (proto, host, for, and the HTTP/2
@@ -39,32 +40,22 @@ export function isTrustedProxy(
   if (trustProxy === "loopback") {
     return isLoopbackAddress(remoteAddress);
   }
-  // Allowlist of trusted immediate-peer addresses. Dual-stack Node reports an
-  // IPv4 peer as an IPv4-mapped IPv6 address (`::ffff:10.0.0.1`), so also match
-  // the bare IPv4 form against the allowlist.
+  // Allowlist of trusted immediate-peer addresses. Both sides are normalized, so
+  // an IPv4 peer matches however it, or the allowlist entry, is spelled.
   if (remoteAddress === undefined) {
     return false;
   }
   if (trustProxy.includes(remoteAddress)) {
     return true;
   }
-  const mapped = ipv4FromMapped(remoteAddress);
-  return mapped !== undefined && trustProxy.includes(mapped);
-}
-
-/** Bare IPv4 form of an IPv4-mapped IPv6 address (`::ffff:1.2.3.4` -> `1.2.3.4`). */
-function ipv4FromMapped(address: string): string | undefined {
-  return address.startsWith("::ffff:") && address.includes(".")
-    ? address.slice("::ffff:".length)
-    : undefined;
+  const address = normalizeIP(remoteAddress);
+  return trustProxy.some((entry) => normalizeIP(entry) === address);
 }
 
 /** Whether `address` is an IPv4/IPv6 loopback address. */
 function isLoopbackAddress(address: string | undefined): boolean {
-  return (
-    !!address &&
-    (address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127."))
-  );
+  const ip = normalizeIP(address);
+  return !!ip && (ip === "::1" || ip.startsWith("127."));
 }
 
 /**
@@ -142,6 +133,8 @@ export function forwardedList(value: string | string[] | null | undefined): stri
  * the client is the leftmost forwarded entry (matching Express `trust proxy`),
  * falling back to the peer when no `X-Forwarded-For` is present. If the peer
  * itself is untrusted the header is ignored entirely and the peer is the client.
+ *
+ * The result is passed through {@link normalizeIP}, whichever source it is from.
  */
 export function resolveClientIP(
   trustProxy: TrustProxyOption | undefined,
@@ -149,15 +142,15 @@ export function resolveClientIP(
   forwardedFor: string | string[] | null | undefined,
 ): string | undefined {
   if (!isTrustedProxy(trustProxy, peer)) {
-    return peer;
+    return normalizeIP(peer);
   }
   const list = forwardedList(forwardedFor);
   for (let i = list.length - 1; i >= 0; i--) {
     if (!isTrustedProxy(trustProxy, list[i])) {
-      return list[i];
+      return normalizeIP(list[i]);
     }
   }
-  return list.length > 0 ? list[0] : peer;
+  return normalizeIP(list.length > 0 ? list[0] : peer);
 }
 
 /**

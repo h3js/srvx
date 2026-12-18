@@ -8,6 +8,7 @@ import {
   resolveTLSOptions,
   toNativeResponse,
 } from "../_utils.ts";
+import { normalizeIP } from "../_ip.ts";
 import { wrapFetch } from "../_middleware.ts";
 import { gracefulShutdownPlugin } from "../_plugins.ts";
 import { trustProxyPlugin } from "../_trust-proxy.ts";
@@ -78,7 +79,7 @@ class DenoServer implements Server<DenoFetchHandler> {
           // `X-Forwarded-For` when the peer is trusted.
           configurable: true,
           get() {
-            return info?.remoteAddr?.hostname;
+            return normalizeIP(info?.remoteAddr?.hostname);
           },
         },
       });
