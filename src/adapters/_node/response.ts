@@ -85,6 +85,7 @@ export const NodeResponse: {
     #headers?: Headers;
     #response?: globalThis.Response;
     #contentLength?: number;
+    #contentType?: string;
 
     constructor(body?: ResponseBody | null, init?: ResponseInit) {
       if (init) {
@@ -205,6 +206,16 @@ export const NodeResponse: {
         body,
         this.#headers ? withHeaders(this.#init, this.#headers) : this.#init,
       );
+
+      // Bun drops the `content-type` derived from the body (`FormData`,
+      // `URLSearchParams`, `Blob`) if `.body` is read before `.headers`, so read
+      // `.headers` first. For a string it never exposes one: keep it for
+      // `_toNodeResponse()`, also out of `headers` to match native `Response`.
+      const hasContentType = this.#response.headers.has("content-type");
+      if (!hasContentType && typeof body === "string") {
+        this.#contentType = "text/plain;charset=UTF-8";
+      }
+
       this.#init = undefined;
       this.#headers = undefined;
       this.#body = undefined;
@@ -248,6 +259,7 @@ export const NodeResponse: {
       let contentLength: string | number | undefined | null;
       if (this.#response) {
         body = this.#response.body;
+        contentType = this.#contentType;
         if (!this.#response.bodyUsed) {
           contentLength = this.#contentLength;
         }
@@ -344,6 +356,7 @@ export const NodeResponse: {
       this.#headers = undefined;
       this.#response = undefined;
       this.#contentLength = undefined;
+      this.#contentType = undefined;
       this.#body = undefined;
 
       return {

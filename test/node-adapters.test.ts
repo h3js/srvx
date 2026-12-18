@@ -1986,6 +1986,78 @@ describe("FastResponse headers match native Response after reading the body", ()
   });
 });
 
+describe("derived content-type is sent", () => {
+  const NativeResponse = globalThis.Response;
+  const form = () => {
+    const data = new FormData();
+    data.set("a", "1");
+    return data;
+  };
+  const bodies: [string, () => BodyInit, RegExp][] = [
+    ["string", () => "hi", /^text\/plain; ?charset=utf-8$/i],
+    ["empty string", () => "", /^text\/plain; ?charset=utf-8$/i],
+    [
+      "URLSearchParams",
+      () => new URLSearchParams("a=1"),
+      /^application\/x-www-form-urlencoded; ?charset=utf-8$/i,
+    ],
+    ["FormData", form, /^multipart\/form-data; ?boundary=.+$/],
+    ["Blob", () => new Blob(["abc"], { type: "text/css" }), /^text\/css(; ?charset=utf-8)?$/i],
+  ];
+  const responses: [string, (body: BodyInit, init?: ResponseInit) => Response][] = [
+    ["native Response", (body, init) => new NativeResponse(body, init)],
+    ["FastResponse", (body, init) => new FastResponse(body, init)],
+    [
+      "FastResponse after reading .body",
+      (body, init) => {
+        const res = new FastResponse(body, init);
+        void res.body;
+        return res;
+      },
+    ],
+  ];
+
+  const send = async (create: () => Response) => {
+    const server = serve({ port: 0, fetch: create });
+    await server.ready();
+    try {
+      const res = await fetch(server.url!);
+      const type = res.headers.get("content-type");
+      return { type, body: await res.arrayBuffer() };
+    } finally {
+      await server.close(true);
+    }
+  };
+
+  describe.each(responses)("%s", (name, create) => {
+    for (const [bodyName, body, type] of bodies) {
+      // Bun does not expose the implicit `text/plain` of a string body on a native
+      // `Response`, which then looks the same as one with a bytes body.
+      const unknowable = isBun && name === "native Response" && bodyName.endsWith("string");
+      test.skipIf(unknowable)(`${bodyName} body`, async () => {
+        expect((await send(() => create(body()))).type).toMatch(type);
+      });
+    }
+
+    test("FormData body can be parsed with the sent boundary", async () => {
+      const { type, body } = await send(() => create(form()));
+      const parsed = await new NativeResponse(body, {
+        headers: { "content-type": type! },
+      }).formData();
+      expect(parsed.get("a")).toBe("1");
+    });
+
+    test("bytes body gets none", async () => {
+      expect((await send(() => create(new Uint8Array([1, 2])))).type).toBeNull();
+    });
+
+    test("an explicit one wins", async () => {
+      const init = { headers: { "content-type": "text/html" } };
+      expect((await send(() => create("hi", init))).type).toBe("text/html");
+    });
+  });
+});
+
 // https://github.com/h3js/srvx/issues/250
 describe("FastResponse copies init Headers", () => {
   const headerPairs = (headers: string[]) => {
