@@ -257,6 +257,16 @@ describe("isTrustedProxy", () => {
     expect(isTrustedProxy(["10.0.0.2"], "::ffff:10.0.0.1")).toBe(false);
   });
 
+  test("allowlist entries and peers match across IPv4 spellings", () => {
+    // Adapters hand over a normalized peer, so a mapped entry must still match it.
+    expect(isTrustedProxy(["::ffff:10.0.0.1"], "10.0.0.1")).toBe(true);
+    expect(isTrustedProxy(["::ffff:10.0.0.1"], "::ffff:10.0.0.1")).toBe(true);
+    expect(isTrustedProxy(["10.0.0.1"], "::ffff:a00:1")).toBe(true);
+    expect(isTrustedProxy(["::ffff:10.0.0.2"], "10.0.0.1")).toBe(false);
+    expect(isTrustedProxy("loopback", "::ffff:7f00:1")).toBe(true);
+    expect(isTrustedProxy("loopback", "::ffff:a00:1")).toBe(false);
+  });
+
   test("allowlist still matches a plain address exactly", () => {
     expect(isTrustedProxy(["10.0.0.1"], "10.0.0.1")).toBe(true);
     expect(isTrustedProxy(["10.0.0.1"], "9.9.9.9")).toBe(false);

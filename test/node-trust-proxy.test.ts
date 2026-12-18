@@ -208,7 +208,7 @@ describe("trustProxy client IP gating (Node)", () => {
     const { body } = await rawRequest(port, { "X-Forwarded-For": "1.2.3.4" });
     // The real loopback peer address, not the spoofed header.
     expect(body).not.toBe("1.2.3.4");
-    expect(body).toMatch(/127\.0\.0\.1|::1|::ffff:127\.0\.0\.1/);
+    expect(body).toMatch(/127\.0\.0\.1|::1/);
   });
 
   test("trustProxy: true honors X-Forwarded-For", async () => {
@@ -247,12 +247,12 @@ describe("trustProxy client IP gating (Node)", () => {
       "X-Forwarded-For": "1.2.3.4",
     });
     expect(body).not.toBe("1.2.3.4");
-    expect(body).toMatch(/127\.0\.0\.1|::1|::ffff:127\.0\.0\.1/);
+    expect(body).toMatch(/127\.0\.0\.1|::1/);
   });
 
   test("falls back to peer address when X-Forwarded-For is absent", async () => {
     const port = await start({ trustProxy: true });
     const { body } = await rawRequest(port, {});
-    expect(body).toMatch(/127\.0\.0\.1|::1|::ffff:127\.0\.0\.1/);
+    expect(body).toMatch(/127\.0\.0\.1|::1/);
   });
 });
