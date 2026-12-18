@@ -74,6 +74,7 @@ export const gracefulShutdownPlugin: ServerPlugin = (server) => {
         // Pending timers would keep the process alive
         clearTimeout(tickTimer);
         clearTimeout(forceCloseTimer);
+        globalThis.process.off("SIGINT", forceClose);
         w("\x1b[2K\r" + c.green("Server closed successfully.\n"));
         isClosed = true;
         return;
@@ -81,6 +82,8 @@ export const gracefulShutdownPlugin: ServerPlugin = (server) => {
     }
 
     // Graceful period expired: force close
+    clearTimeout(forceCloseTimer);
+    globalThis.process.off("SIGINT", forceClose);
     w("\x1b[2K\rGraceful shutdown timed out.\n");
     await forceClose();
   };
