@@ -200,13 +200,15 @@ export const NodeResponse: {
   json(data: unknown, init?: ResponseInit): NodeResponseInstance;
 } = /* @__PURE__ */ (() => {
   const NativeResponse = getNativeClass(kNativeResponse, globalThis.Response);
+  const isBun = !!(globalThis as { Bun?: unknown }).Bun;
 
   class NodeResponse implements Partial<Response> {
     #body?: ResponseBody | null;
     #init?: ResponseInit;
     #headers?: Headers;
     #response?: globalThis.Response;
-    #contentLength?: number;
+    // Only set once materialized. A single field, to keep instances small.
+    #derived?: { length?: number; type?: string };
 
     constructor(body?: ResponseBody | null, init?: ResponseInit) {
       if (init) {
@@ -321,21 +323,31 @@ export const NodeResponse: {
 
       // Derived length for `_toNodeResponse()`, kept out of `headers` to match native `Response`.
       if (typeof body === "string") {
-        this.#contentLength = Buffer.byteLength(body);
+        this.#derived = { length: Buffer.byteLength(body) };
       } else if (
         body instanceof ArrayBuffer ||
         body instanceof Uint8Array ||
         body instanceof DataView
       ) {
-        this.#contentLength = body.byteLength;
+        this.#derived = { length: body.byteLength };
       } else if (body instanceof Blob) {
-        this.#contentLength = body.size;
+        this.#derived = { length: body.size };
       }
 
       this.#response = new NativeResponse(
         body,
         this.#headers ? withHeaders(this.#init, this.#headers) : this.#init,
       );
+
+      // Bun drops the `content-type` derived from the body (`FormData`,
+      // `URLSearchParams`, `Blob`) if `.body` is read before `.headers`, so read
+      // `.headers` first. For a string it never exposes one: keep it for
+      // `_toNodeResponse()`, also out of `headers` to match native `Response`.
+      // Bun only: Node does not need it, and it makes materializing slower.
+      if (isBun && !this.#response.headers.has("content-type") && typeof body === "string") {
+        this.#derived!.type = "text/plain;charset=UTF-8";
+      }
+
       this.#init = undefined;
       this.#headers = undefined;
       this.#body = undefined;
@@ -361,11 +373,16 @@ export const NodeResponse: {
       if (nullBody) {
         disposeBody(body);
       }
-      return new NodeResponse(nullBody ? null : body, {
+      const copy = new NodeResponse(nullBody ? null : body, {
         status: this.status,
         statusText: this.statusText,
         headers,
       });
+      if (!nullBody && this.#derived?.type) {
+        // The body is now a stream, which has no type of its own.
+        copy.#derived = { type: this.#derived.type };
+      }
+      return copy;
     }
 
     _toNodeResponse() {
@@ -379,8 +396,9 @@ export const NodeResponse: {
       let contentLength: string | number | undefined | null;
       if (this.#response) {
         body = this.#response.body;
+        contentType = this.#derived?.type;
         if (!this.#response.bodyUsed) {
-          contentLength = this.#contentLength;
+          contentLength = this.#derived?.length;
         }
       } else if (this.#body != null && isNullBodyStatus(status)) {
         // A body on a null-body status (1xx, 204, 205, 304). Native `Response`
@@ -394,6 +412,7 @@ export const NodeResponse: {
         // `content-length: 0`, matching native `Response("")`.
         if (this.#body instanceof ReadableStream) {
           body = this.#body;
+          contentType = this.#derived?.type;
         } else if (typeof this.#body === "string") {
           body = this.#body;
           contentType = "text/plain; charset=UTF-8";
@@ -474,7 +493,7 @@ export const NodeResponse: {
       this.#init = undefined;
       this.#headers = undefined;
       this.#response = undefined;
-      this.#contentLength = undefined;
+      this.#derived = undefined;
       this.#body = undefined;
 
       return {
