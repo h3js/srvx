@@ -51,7 +51,7 @@ function withHeaders(init: ResponseInit | undefined, headers: HeadersInit): Resp
  */
 export function disposeBody(body: unknown): void {
   if (body instanceof ReadableStream) {
-    body.cancel().catch(() => {});
+    disposeWebStream(body);
   } else if (typeof (body as NodeReadable | undefined)?.pipe === "function") {
     if (typeof (body as NodeReadable).destroy === "function") {
       (body as NodeReadable).on?.("error", () => {});
@@ -60,6 +60,128 @@ export function disposeBody(body: unknown): void {
       (body as { abort?: () => void }).abort?.();
     }
   }
+}
+
+/** Streams whose `cancel()` releases the source without a read. */
+const iterableStreams = /* @__PURE__ */ new WeakSet<ReadableStream>();
+
+/**
+ * Cancels a web stream that was never read.
+ *
+ * For a native `Response` created from a Node.js stream, `cancel()` alone does
+ * not reach the source: undici calls `return()` on an async generator that
+ * never started, which skips its cleanup. One read starts the generator, so
+ * cancelling afterwards works, although an idle source is only released once it
+ * produces data or ends.
+ *
+ * Limited to streams that do not buffer ahead, as the ones undici creates: the
+ * read costs any other source an extra `pull()`.
+ */
+function disposeWebStream(stream: ReadableStream): void {
+  if (
+    stream.locked ||
+    iterableStreams.has(stream) ||
+    getControllerState(stream)?.highWaterMark !== 0
+  ) {
+    stream.cancel().catch(() => {});
+    return;
+  }
+  const reader = stream.getReader();
+  reader.read().catch(() => {});
+  // The read only reaches the source once the stream has started.
+  setImmediate(() => {
+    // A source may answer that one `pull()` from a callback, after the cancel.
+    const controller = getInternalState(stream)?.controller;
+    ignoreNextCall(controller, "enqueue");
+    ignoreNextCall(controller, "close");
+    reader.cancel().catch(() => {});
+  });
+}
+
+/**
+ * Ignores one `controller.close()` on a byte stream about to be cancelled.
+ *
+ * When a native `Response` is created from a Node.js stream (or any async
+ * iterable), the undici bundled with Node.js 22 and 24 closes the body once the
+ * source ends, also if it was cancelled while that last read was pending.
+ * Waiting for the read before cancelling is not an option: an idle source would
+ * never be released.
+ *
+ * @internal
+ */
+export function ignoreLateClose(stream: ReadableStream): void {
+  const controller = getInternalState(stream)?.controller;
+  if (controller instanceof ReadableByteStreamController) {
+    ignoreNextCall(controller, "close");
+  }
+}
+
+// Only one call: a source that keeps producing still gets the native error.
+function ignoreNextCall(controller: any, method: "enqueue" | "close"): void {
+  Object.defineProperty(controller, method, {
+    configurable: true,
+    value: () => {
+      delete controller[method];
+    },
+  });
+}
+
+// Node.js keeps web stream internals behind a `kState` symbol, the only way to
+// reach the controller of a stream created elsewhere. `undefined` on other
+// runtimes, where callers fall back to a plain `cancel()`.
+function getInternalState(target: object): any {
+  const kState = Object.getOwnPropertySymbols(target).find((s) => s.description === "kState");
+  return kState && (target as any)[kState];
+}
+
+function getControllerState(stream: ReadableStream): { highWaterMark?: number } | undefined {
+  const controller = getInternalState(stream)?.controller;
+  return controller && getInternalState(controller);
+}
+
+/**
+ * Converts an async iterable body (e.g. a Node.js `Readable`) to a web stream,
+ * as native `Response` does.
+ *
+ * Created here rather than by undici so that cancelling destroys a Node.js
+ * stream right away, not once its pending read settles, and so that nothing is
+ * done to the stream after it was cancelled.
+ *
+ * Not a byte stream: those detach the buffers they are given, so each chunk
+ * would have to be copied. BYOB readers are not supported in return, as with
+ * the undici bundled with Node.js 26.
+ */
+function iterableToWeb(source: AsyncIterable<any>): ReadableStream<Uint8Array> {
+  const iterator = source[Symbol.asyncIterator]();
+  let cancelled = false;
+  const stream: ReadableStream<Uint8Array> = new ReadableStream(
+    {
+      async pull(controller) {
+        let chunk: Uint8Array;
+        do {
+          const { done, value } = await iterator.next();
+          if (cancelled) {
+            return;
+          }
+          if (done) {
+            controller.close();
+            return;
+          }
+          chunk = value instanceof Uint8Array ? value : Buffer.from(value);
+        } while (chunk.byteLength === 0);
+        controller.enqueue(chunk);
+      },
+      async cancel() {
+        cancelled = true;
+        disposeBody(source);
+        await iterator.return?.();
+      },
+    },
+    // Do not read the source before the body is used.
+    { highWaterMark: 0 },
+  );
+  iterableStreams.add(stream);
+  return stream;
 }
 
 /**
@@ -186,6 +308,15 @@ export const NodeResponse: {
           stream.once("close", () => abort());
         }
         body = stream as unknown as ResponseBody;
+      }
+
+      // A consumed stream is left to native `Response`, which throws for it.
+      if (
+        typeof (body as unknown as AsyncIterable<unknown>)?.[Symbol.asyncIterator] === "function" &&
+        !(body instanceof ReadableStream) &&
+        !NodeReadable.isDisturbed(body as unknown as NodeReadable)
+      ) {
+        body = iterableToWeb(body as unknown as AsyncIterable<unknown>);
       }
 
       // Derived length for `_toNodeResponse()`, kept out of `headers` to match native `Response`.

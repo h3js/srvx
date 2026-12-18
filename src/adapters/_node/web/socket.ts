@@ -60,9 +60,16 @@ export class WebRequestSocket extends Duplex implements NodeSocket {
         this.#_writeBody = controller.enqueue.bind(controller);
         this.once("finish", () => {
           this.readyState = "closed";
-          this.#resBodyClosed = true;
-          controller.close();
+          if (!this.#resBodyClosed) {
+            this.#resBodyClosed = true;
+            controller.close();
+          }
         });
+      },
+      // Nobody reads the body anymore: same as a disconnect for the handler.
+      cancel: () => {
+        this.#resBodyClosed = true;
+        this.destroy();
       },
     });
 

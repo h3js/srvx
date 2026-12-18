@@ -1,7 +1,7 @@
 import { type Readable as NodeReadable } from "node:stream";
 import type NodeHttp from "node:http";
 import type { NodeServerResponse } from "../../types.ts";
-import { disposeBody, type NodeResponse } from "./response.ts";
+import { disposeBody, ignoreLateClose, type NodeResponse } from "./response.ts";
 import { isFetchDecoded } from "../../_fetch-decoded.ts";
 
 /**
@@ -319,7 +319,7 @@ function pipeBody(
   headers: string[],
 ): Promise<void> | void {
   if (nodeRes.destroyed) {
-    stream.destroy?.();
+    disposeBody(stream);
     return;
   }
 
@@ -369,14 +369,14 @@ function pipeBody(
     }
     function onEarlyError() {
       cleanup();
-      stream.destroy();
+      disposeBody(stream);
       writeHead(nodeRes, 500, "Internal Server Error", []);
       (endNodeResponse(nodeRes) as Promise<void>).then(resolve);
     }
     function onReadable() {
       cleanup();
       if (nodeRes.destroyed) {
-        stream.destroy();
+        disposeBody(stream);
         return resolve();
       }
       writeHead(nodeRes, status, statusText, headers);
@@ -434,7 +434,7 @@ function pipeBody(
     // — and whatever fd/socket backs it — would stay open forever.
     function onResClose() {
       cleanup();
-      stream.destroy();
+      disposeBody(stream);
       resolve();
     }
     stream.once("error", onEarlyError);
@@ -450,7 +450,7 @@ export function streamBody(
 ): Promise<void> | void {
   // stream is already destroyed
   if (nodeRes.destroyed) {
-    stream.cancel().catch(() => {});
+    disposeBody(stream);
     return;
   }
 
@@ -459,7 +459,7 @@ export function streamBody(
   // otherwise pump forever. Headers are already written by the caller; just end
   // the response. Matches Deno/Bun, which discard the body for HEAD.
   if ((nodeRes as NodeHttp.ServerResponse).req?.method === "HEAD") {
-    stream.cancel().catch(() => {});
+    disposeBody(stream);
     return endNodeResponse(nodeRes);
   }
 
@@ -467,10 +467,19 @@ export function streamBody(
 
   // Cancel the stream and destroy the response
   function streamCancel(error?: Error) {
+    ignoreLateClose(stream);
     reader.cancel(error).catch(() => {});
     if (error) {
       nodeRes.destroy(error);
     }
+  }
+
+  // A body can fail with any value, even `undefined` (e.g. `controller.error()`),
+  // and the response must be destroyed for all of them.
+  function streamFail(reason?: unknown) {
+    streamCancel(
+      reason instanceof Error ? reason : new Error("Response body failed", { cause: reason }),
+    );
   }
 
   function streamHandle({
@@ -483,23 +492,23 @@ export function streamBody(
         nodeRes.end();
       } else if ((nodeRes as NodeHttp.ServerResponse).write(value)) {
         // Continue reading recursively
-        reader.read().then(streamHandle, streamCancel);
+        reader.read().then(streamHandle, streamFail);
       } else {
         // Wait for the drain event to continue reading
-        nodeRes.once("drain", () => reader.read().then(streamHandle, streamCancel));
+        nodeRes.once("drain", () => reader.read().then(streamHandle, streamFail));
       }
     } catch (error) {
-      streamCancel(error instanceof Error ? error : undefined);
+      streamFail(error);
     }
   }
 
   // Listen for close and error events to cancel the stream
   nodeRes.on("close", streamCancel);
   nodeRes.on("error", streamCancel);
-  reader.read().then(streamHandle, streamCancel);
+  reader.read().then(streamHandle, streamFail);
 
   // Return a promise that resolves when the stream is closed
-  return reader.closed.catch(streamCancel).finally(() => {
+  return reader.closed.catch(streamFail).finally(() => {
     // cleanup listeners
     nodeRes.off("close", streamCancel);
     nodeRes.off("error", streamCancel);
