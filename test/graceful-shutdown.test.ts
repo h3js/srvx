@@ -50,4 +50,29 @@ describe("gracefulShutdownPlugin", () => {
     expect(close).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenLastCalledWith(true);
   });
+
+  it("removes the second SIGINT listener after a slower graceful close", async () => {
+    vi.useFakeTimers();
+    const listeners: Record<string, () => Promise<void>> = {};
+    vi.spyOn(process, "on").mockImplementation((event, listener) => {
+      listeners[event as string] = listener as () => Promise<void>;
+      return process;
+    });
+    const once = vi.spyOn(process, "once").mockImplementation((() => process) as never);
+    const off = vi.spyOn(process, "off").mockImplementation((() => process) as never);
+    const close = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    gracefulShutdownPlugin({
+      options: { gracefulShutdown: true, silent: true },
+      close,
+    } as unknown as Server);
+
+    const closing = listeners.SIGTERM!();
+    await vi.advanceTimersByTimeAsync(200);
+    await closing;
+
+    expect(once).toHaveBeenCalledWith("SIGINT", expect.any(Function));
+    expect(off).toHaveBeenCalledWith("SIGINT", once.mock.calls[0]![1]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
