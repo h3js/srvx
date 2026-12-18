@@ -111,6 +111,10 @@ export function resolveCertOrKey(value?: unknown): undefined | string {
  * under `bun --bun`). `NodeResponse` exposes a lazy `_response` getter that
  * builds the native `Response`, so the unwrap is cheap.
  *
+ * Unwraps repeatedly: srvx copies older than 1.0.7 wrap whatever
+ * `globalThis.Response` is when they load, so if another copy's `FastResponse`
+ * was installed there, `_response` is itself a `NodeResponse` (nitrojs/nitro#5184).
+ *
  * Kept allocation-free on the hot path: native responses (no `_toNodeResponse`)
  * are returned as-is, and a sync handler result is not forced into a microtask.
  */
@@ -120,8 +124,8 @@ export function toNativeResponse(res: Response | Promise<Response>): Response | 
   // getter. Triggering `_response` is intentional here: for a NodeResponse we
   // want the (memoized) native Response built. A native Response has no
   // `_response`, so the common path never touches the getter.
-  if ((res as NodeResponseLike)?._toNodeResponse) {
-    return (res as NodeResponseLike)._response!;
+  while ((res as NodeResponseLike)?._toNodeResponse) {
+    res = (res as NodeResponseLike)._response!;
   }
   if (typeof (res as Promise<Response>)?.then === "function") {
     return (res as Promise<Response>).then(toNativeResponse) as Promise<Response>;
