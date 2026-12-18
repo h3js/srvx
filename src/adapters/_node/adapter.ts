@@ -12,7 +12,7 @@ import type { TrustProxyOption } from "../../_trust-proxy.ts";
 import { fetchNodeHandler } from "../node.ts";
 import { NodeRequest } from "./request.ts";
 import { handleSendError, sendErrorResponse, sendNodeResponse } from "./send.ts";
-import { hasAmbiguousPath } from "./url.ts";
+import { hasAmbiguousPath, hasScheme, isValidAbsoluteForm } from "./url.ts";
 
 export type AdapterMeta = {
   __nodeHandler?: NodeHttpHandler;
@@ -36,11 +36,15 @@ export function toNodeHandler(
   }
 
   function convertedNodeHandler(nodeReq: NodeServerRequest, nodeRes: NodeServerResponse) {
-    // Unlike `serve()`, other request-target shapes are left to
-    // `NodeRequestURL` here, but a raw `\` or a dot segment in the path would
-    // make the fetch handler and the host server's routing disagree (see
-    // `hasAmbiguousPath`).
-    if (nodeReq.url && hasAmbiguousPath(nodeReq.url)) {
+    // A raw `\` or a dot segment in the path, a `#`, or an absolute-form target with an
+    // unusual authority, would make the fetch handler and the host server's
+    // routing disagree (see `hasAmbiguousPath` and `isValidAbsoluteForm`). Unlike
+    // `serve()`, targets without a scheme are left to `NodeRequestURL` here.
+    const reqUrl = nodeReq.url;
+    if (
+      reqUrl &&
+      ((hasScheme(reqUrl) && !isValidAbsoluteForm(reqUrl)) || hasAmbiguousPath(reqUrl))
+    ) {
       nodeRes.statusCode = 400;
       nodeRes.end();
       return;

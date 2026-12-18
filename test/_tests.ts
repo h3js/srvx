@@ -513,6 +513,8 @@ export function addTests(opts: {
         ["/a/.", 400],
         ["/..", 400],
         ["/.", 400],
+        ["//x@y/a#", 400],
+        ["/a\u00A0", 400],
         // Reach the app (unknown route): encoded `%5C`, dots inside a segment.
         ["/a%5Cb", 404],
         ["/.well-known/x", 404],

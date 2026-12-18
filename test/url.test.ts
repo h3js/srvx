@@ -1,9 +1,15 @@
 import http from "node:http";
 import net from "node:net";
+import { parse as legacyParse } from "node:url";
 import { describe, test, expect, vi } from "vitest";
 import { FastURL } from "../src/_url.ts";
 import { serve } from "../src/adapters/node.ts";
-import { hasAmbiguousPath, NodeRequestURL } from "../src/adapters/_node/url.ts";
+import {
+  hasAmbiguousPath,
+  hasScheme,
+  isValidAbsoluteForm,
+  NodeRequestURL,
+} from "../src/adapters/_node/url.ts";
 import { isValidHost } from "../src/_trust-proxy.ts";
 import { HOST_PARSER_AGREEMENT_CASES } from "./_utils.ts";
 
@@ -799,6 +805,18 @@ describe("FastURL", () => {
       "GET zzz://evil/x HTTP/1.1",
       "GET http:// HTTP/1.1",
       "GET http://evil.com:99999/x HTTP/1.1",
+      // Empty or unusual authority: see `isValidAbsoluteForm`.
+      "GET http:///a/b HTTP/1.1",
+      "GET https:///a/b HTTP/1.1",
+      "GET HTTP:///a/b HTTP/1.1",
+      "GET http:////a/b HTTP/1.1",
+      "GET http://localhost;x/a HTTP/1.1",
+      "GET http://loc%61lhost/a HTTP/1.1",
+      // `#`: see `hasAmbiguousPath`.
+      "GET /a#b HTTP/1.1",
+      "GET //x@y/a# HTTP/1.1",
+      "GET //x@y/a?b# HTTP/1.1",
+      "GET http://localhost/a#b HTTP/1.1",
     ])("%s over the wire returns 400", async (requestLine) => {
       await withServer(async (port) => {
         const result = await sendRaw(port, requestLine);
@@ -1180,6 +1198,21 @@ describe("hasAmbiguousPath", () => {
     expect(new FastURL(target).pathname).not.toBe(path);
   });
 
+  // `parseurl` hands these to the legacy `url.parse()` (see `_legacyParseRE`).
+  test.each([
+    "/a#b",
+    "/a?b#",
+    "//x@y/a#",
+    "//x@y/a?b#",
+    "//x@y/a ",
+    "/a\t",
+    "/a\u00A0",
+    "/a\uFEFF",
+    "http://localhost/a#b",
+  ])("%j is rejected (legacy parse)", (target) => {
+    expect(hasAmbiguousPath(target)).toBe(true);
+  });
+
   test.each(accepted)("%s is accepted", (target) => {
     expect(hasAmbiguousPath(target)).toBe(false);
     // Passing the gate, the path reaches the fetch handler verbatim.
@@ -1199,4 +1232,86 @@ describe("hasAmbiguousPath", () => {
   ] as const)("absolute-form, asterisk-form and mixed case: %s => %s", (target, expected) => {
     expect(hasAmbiguousPath(target)).toBe(expected);
   });
+});
+
+// `parseurl` (Express, connect) reads an absolute-form target with the legacy
+// `url.parse()`, `NodeRequestURL` with the WHATWG parser. An accepted target must
+// have one path in both.
+describe("isValidAbsoluteForm", () => {
+  const nodePath = (target: string) => legacyParse(target).pathname || "/";
+  const fetchPath = (target: string) =>
+    new NodeRequestURL({ req: { url: target, headers: { host: "localhost" } } as any }).pathname;
+
+  test.each([
+    "http:///a/b",
+    "https:///a/b",
+    "HTTP:///a/b",
+    "http:////a/b",
+    "http:///localhost/a/b",
+    "http://localhost;x/a/b",
+    "http://localhost'x/a/b",
+    "http://loc%61lhost/a/b",
+    "http://%61/a/b",
+  ])("%s is rejected (the two paths differ)", (target) => {
+    expect(isValidAbsoluteForm(target)).toBe(false);
+    expect(fetchPath(target)).not.toBe(nodePath(target));
+  });
+
+  test.each([
+    "http://",
+    "http://?/a",
+    "http://@/a",
+    "http://u@/a",
+    "http://a!b/a",
+    "http://[bad]/a",
+    "http://[::1/a",
+    "http://localhost:x/a",
+    "http://localhost:99999/a",
+    "http://256.0.0.1/a",
+    String.raw`http:\\localhost/a`,
+    "http:/a/b",
+    "http:a/b",
+    "file:///a",
+    "ftp://localhost/a",
+    "httpx://localhost/a",
+    "/a",
+    "?a",
+    "*",
+  ])("%s is rejected", (target) => {
+    expect(isValidAbsoluteForm(target)).toBe(false);
+  });
+
+  test.each([
+    "http://localhost",
+    "http://localhost/a/b",
+    "HTTPS://EXAMPLE.com/a/b?x=1",
+    "http://localhost?/a/b",
+    "http://localhost:/a/b",
+    "http://localhost:8080/a/b",
+    "http://127.0.0.1:3000/a/b",
+    "http://[::1]/a/b",
+    "http://[::ffff:1.2.3.4]:8080/a/b",
+    "http://user:p%40ss;x@localhost/a/b",
+    "http://my_service.internal/a/b",
+    "http://xn--bcher-kva.example/a/b",
+    "http://example.com./a/b",
+    "http://localhost/a;b/c%61?x=;'%61",
+    "http://localhost//a",
+  ])("%s is accepted, with one path", (target) => {
+    expect(isValidAbsoluteForm(target)).toBe(true);
+    expect(fetchPath(target)).toBe(nodePath(target));
+  });
+});
+
+test.each([
+  ["http://localhost/a", true],
+  ["file:///a", true],
+  ["zzz+x.y-1:a", true],
+  ["", false],
+  ["/a", false],
+  ["/http://a", false],
+  ["?x=http://a", false],
+  ["*", false],
+] as const)("hasScheme(%j) => %s", (target, expected) => {
+  expect(hasScheme(target)).toBe(expected);
 });

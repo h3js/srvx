@@ -312,6 +312,15 @@ describe("adapters", () => {
         [mounted, String.raw`/public/\..\admin/secret`, 400],
         [mounted, "/public/x/../admin/secret", 400],
         [mounted, "/public/x/%2e%2e/admin/secret", 400],
+        // Absolute-form: see `isValidAbsoluteForm`.
+        [root, "http:///a/b", 400],
+        [root, "http:////a/b", 400],
+        [root, "http://localhost;x/a", 400],
+        [root, "http://localhost'x/a", 400],
+        [root, "http://loc%61lhost/a", 400],
+        [root, "file:///x", 400],
+        [root, "/x#", 400],
+        [mounted, "/public/x#", 400],
       ] as const) {
         expect((await send(server, target)).status, target).toBe(status);
       }
@@ -327,6 +336,9 @@ describe("adapters", () => {
         [mounted, "/public/x", "/x"],
         [mounted, "/public/.well-known/x", "/.well-known/x"],
         [mounted, "/public/a.b/c", "/a.b/c"],
+        [root, "http://localhost/x?q=1", "/x"],
+        [root, "http://user@localhost:8080/x", "/x"],
+        [mounted, "http://localhost/public/x", "/x"],
       ] as const) {
         const res = await send(server, target);
         expect(res.status, target).toBe(200);
@@ -335,6 +347,60 @@ describe("adapters", () => {
     } finally {
       root.close();
       mounted.close();
+    }
+  });
+
+  // Express routes on the raw `req.url`: an accepted target has the same path there as
+  // in `request.url`.
+  test.skipIf(isDeno || isBun)("serve() and toFetchHandler see the same path", async () => {
+    let fetchPath: string | undefined;
+    const app = express().use((req, res) => void res.end(`path=${req.path};`));
+    const server = serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      middleware: [
+        (request, next) => {
+          fetchPath = new URL(request.url).pathname;
+          return next();
+        },
+      ],
+      fetch: toFetchHandler(app as unknown as NodeHttp1Handler),
+    });
+    await server.ready();
+    const { port } = server.node!.server!.address() as AddressInfo;
+    const send = async (target: string) => {
+      fetchPath = undefined;
+      const raw = await rawExchange(
+        port,
+        "127.0.0.1",
+        `GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`,
+      );
+      const text = raw.toString("latin1");
+      return { status: Number(text.split(" ")[1]), nodePath: text.match(/path=(.*);/)?.[1] };
+    };
+    try {
+      for (const [target, path] of [
+        ["/a/b", "/a/b"],
+        ["//x@y/a/b", "//x@y/a/b"],
+        ["http://localhost/a/b", "/a/b"],
+        ["http://user@localhost:8080/a/b?q=1", "/a/b"],
+      ] as const) {
+        expect(await send(target), target).toEqual({ status: 200, nodePath: path });
+        expect(fetchPath, target).toBe(path);
+      }
+      for (const target of [
+        "http:///a/b",
+        "https:///a/b",
+        "HTTP:///a/b",
+        "/a/b#",
+        "//x@y/a/b#",
+        "//x@y/a/b?q#",
+      ]) {
+        expect((await send(target)).status, target).toBe(400);
+        expect(fetchPath, target).toBeUndefined();
+      }
+    } finally {
+      await server.close(true);
     }
   });
 
