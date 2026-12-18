@@ -149,10 +149,21 @@ export const FastURL: { new (url: string | URLInit): URL & { _url: URL } } =
         if (typeof callback !== "function") {
           throw new TypeError("URLSearchParams.forEach requires a callback");
         }
-        // The callback can mutate the URL while iteration is in progress.
-        this.#mutable().forEach((value, key) =>
-          Reflect.apply(callback, thisArg, [value, key, this]),
-        );
+        // Read-only iteration stays on the fast path. If the callback mutates (or
+        // otherwise deopts) the owner, `_adopt` swaps the backing store: resume at
+        // the same position in the new one so iteration stays live like native.
+        let params = this._params;
+        let entries = params.entries();
+        let visited = 0;
+        for (let next = entries.next(); !next.done; next = entries.next()) {
+          visited++;
+          Reflect.apply(callback, thisArg, [next.value[1], next.value[0], this]);
+          if (this.#params !== params) {
+            params = this.#params!;
+            entries = params.entries();
+            for (let i = 0; i < visited; i++) entries.next();
+          }
+        }
       }
     } as any;
 

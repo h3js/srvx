@@ -178,6 +178,41 @@ describe("FastURL", () => {
       expect(url.search).toBe("?a=1&b=2");
     });
 
+    test("read-only forEach does not deopt to native URL parsing", () => {
+      // Native parsing would lowercase the host and drop the default port.
+      const url = new FastURL({
+        protocol: "http:",
+        host: "EXAMPLE.com:80",
+        pathname: "/p",
+        search: "?a=1&b=2",
+      });
+      const seen: string[] = [];
+      url.searchParams.forEach((value, key) => seen.push(`${key}=${value}`));
+      expect(seen).toEqual(["a=1", "b=2"]);
+      expect(url.href).toBe("http://EXAMPLE.com:80/p?a=1&b=2");
+    });
+
+    test("forEach matches native when the callback mutates mid-iteration", () => {
+      const mutations: ((url: URL, params: URLSearchParams, key: string) => void)[] = [
+        (_url, params, key) => params.delete(key),
+        (url, _params, key) => key === "b" && url.searchParams.append("z", "9"),
+        (url, _params, key) => key === "b" && (url.search = "?x=1&y=2&w=3&v=4"),
+      ];
+      for (const mutate of mutations) {
+        const run = (url: URL) => {
+          const seen: string[] = [];
+          url.searchParams.forEach((_value, key, params) => {
+            seen.push(key);
+            mutate(url, params, key);
+          });
+          return { seen, search: url.search };
+        };
+        expect(run(new FastURL("/p?a=1&b=2&c=3"))).toEqual(
+          run(new URL("http://localhost/p?a=1&b=2&c=3")),
+        );
+      }
+    });
+
     test("forEach rejects a missing callback even without query parameters", () => {
       const params = new FastURL("/p").searchParams;
       // @ts-expect-error Check the runtime behavior for JavaScript callers.
