@@ -178,6 +178,12 @@ describe("FastURL", () => {
       expect(url.search).toBe("?a=1&b=2");
     });
 
+    test("forEach rejects a missing callback even without query parameters", () => {
+      const params = new FastURL("/p").searchParams;
+      // @ts-expect-error Check the runtime behavior for JavaScript callers.
+      expect(() => params.forEach()).toThrow(TypeError);
+    });
+
     test("delete/has with value argument match native", () => {
       const std = new URL("http://localhost/p?a=1&a=2&b=3");
       const url = new FastURL("/p?a=1&a=2&b=3");
