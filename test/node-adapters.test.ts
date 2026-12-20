@@ -228,6 +228,27 @@ describe("adapters", () => {
     expect(await res.text()).toBe("ok");
   });
 
+  // `IncomingMessage` only exposes `signal` from Node 24. A converted handler has
+  // to see a client disconnect on every version srvx supports, and it has to see
+  // the *request's* signal rather than whatever the runtime happens to attach.
+  test.skipIf(noBridge)("toFetchHandler gives the node handler the request signal", async () => {
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const webHandler = toFetchHandler((req: NodeServerRequest, res: NodeServerResponse) => {
+      seen = (req as NodeServerRequest & { signal?: AbortSignal }).signal;
+      res.end("ok");
+    });
+
+    const res = await webHandler(new Request("http://localhost/", { signal: controller.signal }));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("ok");
+    expect(seen).toBeDefined();
+    expect(seen!.aborted).toBe(false);
+
+    controller.abort();
+    expect(seen!.aborted).toBe(true);
+  });
+
   test.skipIf(noBridge)("toNodeHandler", async () => {
     const nodeHandler = toNodeHandler(simpleWebHandler);
     expect(nodeHandler.__fetchHandler).toBe(simpleWebHandler);

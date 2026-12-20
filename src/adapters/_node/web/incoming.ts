@@ -11,6 +11,20 @@ export class WebIncomingMessage extends IncomingMessage {
 
     this.#socket = socket;
 
+    // `IncomingMessage` only exposes `signal` from Node 24, so on the earlier
+    // versions srvx supports (engines: `>=20.16.0`) a converted node handler had
+    // no way to observe a client disconnect and kept running after the client was
+    // gone. On Node 24 the inherited signal is tied to the socket rather than to
+    // the request, so it is not the one a handler should see either. Define the
+    // request's own signal here so a handler behaves the same way on every
+    // version.
+    if (req.signal) {
+      Object.defineProperty(this, "signal", {
+        configurable: true,
+        value: req.signal,
+      });
+    }
+
     this.method = req.method;
     const url = (req._url ??= new FastURL(req.url));
     this.url = url.pathname + url.search;
