@@ -33,6 +33,21 @@ const urlProps = [
 ] as URLPropName[];
 
 describe("FastURL", () => {
+  test.each(["entries", "keys", "values", Symbol.iterator] as const)(
+    "keeps searchParams iterator live after mutation (%s)",
+    (method) => {
+      const fast = new FastURL("/p?a=1");
+      const native = new URL("http://localhost/p?a=1");
+      const actual = fast.searchParams[method]();
+      const expected = native.searchParams[method]();
+
+      expect(actual.next()).toEqual(expected.next());
+      fast.searchParams.append("b", "2");
+      native.searchParams.append("b", "2");
+      expect([...actual]).toEqual([...expected]);
+    },
+  );
+
   test("invalid protocol", () => {
     expect(new FastURL("http:/example.com/foo").pathname).toBe("/foo");
   });

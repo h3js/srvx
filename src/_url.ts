@@ -142,6 +142,24 @@ export const FastURL: { new (url: string | URLInit): URL & { _url: URL } } =
         this.#mutable().sort();
       }
 
+      // Iterators can outlive the current call, so use the URL-backed store
+      // before handing them out. Later mutations then reach the same iterator.
+      entries() {
+        return this.#mutable().entries();
+      }
+
+      keys() {
+        return this.#mutable().keys();
+      }
+
+      values() {
+        return this.#mutable().values();
+      }
+
+      [Symbol.iterator]() {
+        return this.entries();
+      }
+
       forEach(
         callback: (value: string, key: string, parent: globalThis.URLSearchParams) => void,
         thisArg?: any,
