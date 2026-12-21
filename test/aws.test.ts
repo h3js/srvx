@@ -587,6 +587,22 @@ describe("[AWS Lambda] Request Utils", () => {
         expect(new URL(request.url).host).toBe("api.example.com");
       });
 
+      test("keeps empty header values", () => {
+        const single = awsRequest(
+          v1Event({ "x-empty": "", "x-zero": "0" }, null!),
+          createMockContext(),
+        );
+        expect(single.headers.get("x-empty")).toBe("");
+        expect(single.headers.get("x-zero")).toBe("0");
+
+        const multi = awsRequest(
+          v1Event({}, { "X-Empty": [""], Cookie: ["", "a=1"] }),
+          createMockContext(),
+        );
+        expect(multi.headers.get("x-empty")).toBe("");
+        expect(multi.headers.get("cookie")).toBe("a=1");
+      });
+
       test("resolves request.ip across the merged X-Forwarded-For chain", () => {
         expect(awsRequest(repeated, createMockContext(), true).ip).toBe("10.0.0.1");
         expect(awsRequest(repeated, createMockContext(), ["10.0.0.3"]).ip).toBe("10.0.0.2");

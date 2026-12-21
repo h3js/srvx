@@ -224,7 +224,8 @@ function awsEventHeaders(event: AWSEvent): Headers {
     for (const [key, values] of Object.entries(multiValueHeaders)) {
       const name = key.toLowerCase();
       for (const value of values || []) {
-        if (!value) {
+        // Keep empty values, except for cookies as they are joined with `; `.
+        if (value == null || (name === "cookie" && !value)) {
           continue;
         }
         fromMultiValue.add(name);
@@ -244,7 +245,7 @@ function awsEventHeaders(event: AWSEvent): Headers {
   // absent as on payload 2.0), compared case-insensitively so mixed-case keys
   // do not duplicate a value.
   for (const [key, value] of Object.entries(event.headers || {})) {
-    if (value && !fromMultiValue.has(key.toLowerCase())) {
+    if (value != null && !fromMultiValue.has(key.toLowerCase())) {
       headers.set(key, value);
     }
   }
