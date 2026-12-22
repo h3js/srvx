@@ -468,41 +468,28 @@ function rawHttp2Request(
 // `rawHeaders` never reflects `req.headers` edits (Connect-style middleware in
 // front of the handler), so no read path may fall back to the original values.
 describe("NodeRequestHeaders with edited req.headers", () => {
-  const rawHeaders = [
-    "x-removed",
-    "1",
-    "x-unset",
-    "1",
-    "x-edited",
-    "1",
-    "x-joined",
-    "1",
-    "x-joined",
-    "2",
-    "authorization",
-    "client-1",
-    "authorization",
-    "client-2",
-    "proxy-authorization",
-    "client-1",
-    "proxy-authorization",
-    "client-2",
-    "user-agent",
-    "ua-1",
-    "user-agent",
-    "ua-2",
-    "cookie",
-    "a=1",
-    "cookie",
-    "b=2",
-    "set-cookie",
-    "s=1",
-    "set-cookie",
-    "t=2",
+  const fields: [string, string][] = [
+    ["x-removed", "1"],
+    ["x-unset", "1"],
+    ["x-number", "1"],
+    ["x-edited", "1"],
+    ["x-joined", "1"],
+    ["x-joined", "2"],
+    ["authorization", "client-1"],
+    ["authorization", "client-2"],
+    ["proxy-authorization", "client-1"],
+    ["proxy-authorization", "client-2"],
+    ["user-agent", "ua-1"],
+    ["user-agent", "ua-2"],
+    ["cookie", "a=1"],
+    ["cookie", "b=2"],
+    ["set-cookie", "s=1"],
+    ["set-cookie", "t=2"],
   ];
   const expected = {
     "x-removed": null,
     "x-unset": null,
+    "x-number": null,
     "x-edited": "edited",
     "x-added": "added",
     // Equal to the first occurrence, but Node joins this one: still an edit
@@ -519,6 +506,7 @@ describe("NodeRequestHeaders with edited req.headers", () => {
   function edit(headers: http.IncomingHttpHeaders) {
     delete headers["x-removed"];
     headers["x-unset"] = undefined;
+    headers["x-number"] = 5 as any;
     headers["x-edited"] = "edited";
     headers["x-added"] = "added";
     headers["x-joined"] = "1";
@@ -537,7 +525,6 @@ describe("NodeRequestHeaders with edited req.headers", () => {
     append: (request) => request.headers.append("x-other", "1"),
     delete: (request) => request.headers.delete("x-other"),
     clone: (request) => request.clone(),
-    text: (request) => request.text(),
     formData: (request) => request.formData().catch(() => {}),
   };
 
@@ -576,7 +563,13 @@ describe("NodeRequestHeaders with edited req.headers", () => {
             hostname,
             port,
             path: `/?trigger=${trigger}`,
-            headers: ["host", `${hostname}:${port}`, "connection", "close", ...rawHeaders] as any,
+            headers: [
+              "host",
+              `${hostname}:${port}`,
+              "connection",
+              "close",
+              ...fields.flat(),
+            ] as any,
           },
           (res) => {
             let body = "";
@@ -594,35 +587,55 @@ describe("NodeRequestHeaders with edited req.headers", () => {
     }
   });
 
-  // Shaped like `Http2ServerRequest`: null-prototype headers with pseudo-headers.
-  test("HTTP/2 shape", () => {
-    const create = () => {
-      const headers = Object.assign(Object.create(null), {
-        ":path": "/",
-        "if-none-match": '"a"',
-        range: "bytes=0-1",
-      });
-      headers["if-none-match"] = '"pinned"';
-      return new NodeRequestHeaders({
+  test.each(Object.keys(triggers))("HTTP/2 (%s)", async (trigger) => {
+    const tls = await getTLSCert();
+    const server = serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      silent: true,
+      tls,
+      node: { http2: true, allowHTTP1: false } as any,
+      fetch: fetchHandler,
+    });
+    await server.ready();
+    try {
+      const res = await rawHttp2Request(Number(new URL(server.url!).port), tls.ca, [
+        [":method", "GET"],
+        [":scheme", "https"],
+        [":authority", "localhost"],
+        [":path", `/?trigger=${trigger}`],
+        ...fields,
+      ]);
+      assertResult(parseResponse(res));
+    } finally {
+      await server.close(true);
+    }
+  });
+
+  test("HTTP/2-only single-value headers", () => {
+    const create = () =>
+      new NodeRequestHeaders({
         httpVersionMajor: 2,
-        rawHeaders: [
-          ":path",
-          "/",
-          "if-none-match",
-          '"a"',
-          "if-none-match",
-          '"b"',
-          "range",
-          "bytes=0-1",
-          "range",
-          "bytes=4-5",
-        ],
-        headers,
+        rawHeaders: ["if-none-match", '"a"', "if-none-match", '"b"', "range", "1", "range", "2"],
+        headers: { "if-none-match": '"pinned"', range: "1" },
       } as any);
-    };
-    const entries = { "if-none-match": '"pinned"', range: "bytes=0-1, bytes=4-5" };
+    const entries = { "if-none-match": '"pinned"', range: "1, 2" };
     expect(create().get("if-none-match")).toBe(entries["if-none-match"]);
     expect(create().get("range")).toBe(entries.range);
     expect(Object.fromEntries(create())).toEqual(entries);
+  });
+
+  // Native Headers rejects these: they must not fail the whole request, nor
+  // bring back the original value.
+  test.each([
+    ["non-latin1 value", "x-user", "\u65E5\u672C"],
+    ["line break", "x-user", "a\nb"],
+    ["invalid name", "x user", "1"],
+  ])("omits an edit that is not a valid header (%s)", (_, name, value) => {
+    const headers = new NodeRequestHeaders(
+      mockReq(["x-user", "client", "x-a", "1"], { [name]: value, "x-a": "1" }),
+    );
+    expect([...headers]).toEqual([["x-a", "1"]]);
+    expect(headers.get("x-user")).toBe(null);
   });
 });

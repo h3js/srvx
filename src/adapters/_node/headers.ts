@@ -158,12 +158,17 @@ export const NodeRequestHeaders: {
             continue;
           }
           const value = nodeHeaders[key];
-          if (typeof value === "string") {
-            headers.append(key, _resolveValue(req, key, value));
-          } else if (Array.isArray(value)) {
-            for (const item of value) {
-              headers.append(key, item);
+          try {
+            if (typeof value === "string") {
+              headers.append(key, _resolveValue(req, key, value));
+            } else if (Array.isArray(value)) {
+              for (const item of value) {
+                headers.append(key, item);
+              }
             }
+          } catch {
+            // An edit native Headers cannot represent (non-latin1 value, line
+            // break, invalid name): omit it rather than fail the request.
           }
         }
         // A `__proto__` header is swallowed by the `req.headers` prototype
@@ -216,9 +221,10 @@ export const NodeRequestHeaders: {
       }
       // Presence is unaffected by Node's duplicate collapsing/joining.
       // `hasOwn` guards against `req.headers` prototype hits (`toString`, …).
-      // Own but `undefined` means unset by an edit, as in get().
-      if (Object.hasOwn(this.#req.headers, lower) && this.#req.headers[lower] !== undefined) {
-        return true;
+      // Only strings and arrays count, as in get(): an edit may leave others.
+      if (Object.hasOwn(this.#req.headers, lower)) {
+        const value = this.#req.headers[lower];
+        return typeof value === "string" || Array.isArray(value);
       }
       // `__proto__` never lands as an own key (see get()); invalid names need
       // native error semantics.
