@@ -464,3 +464,134 @@ function rawHttp2Request(
     });
   });
 }
+
+// `rawHeaders` never reflects `req.headers` edits (Connect-style middleware in
+// front of the handler), so no read path may fall back to the original values.
+describe("NodeRequestHeaders with edited req.headers", () => {
+  const rawHeaders = [
+    ...["x-removed", "1", "x-unset", "1", "x-edited", "1"],
+    ...["x-joined", "1", "x-joined", "2"],
+    ...["authorization", "client-1", "authorization", "client-2"],
+    ...["proxy-authorization", "client-1", "proxy-authorization", "client-2"],
+    ...["user-agent", "ua-1", "user-agent", "ua-2"],
+    ...["cookie", "a=1", "cookie", "b=2"],
+    ...["set-cookie", "s=1", "set-cookie", "t=2"],
+  ];
+  const expected = {
+    "x-removed": null,
+    "x-unset": null,
+    "x-edited": "edited",
+    "x-added": "added",
+    // Equal to the first occurrence, but Node joins this one: still an edit
+    "x-joined": "1",
+    authorization: "pinned",
+    "proxy-authorization": null,
+    // Not edited: repeats are still joined
+    "user-agent": "ua-1, ua-2",
+    cookie: "c=3",
+    "set-cookie": "u=3, v=4",
+  };
+  const names = Object.keys(expected);
+
+  function edit(headers: http.IncomingHttpHeaders) {
+    delete headers["x-removed"];
+    headers["x-unset"] = undefined;
+    headers["x-edited"] = "edited";
+    headers["x-added"] = "added";
+    headers["x-joined"] = "1";
+    headers.authorization = "pinned";
+    delete headers["proxy-authorization"];
+    headers.cookie = "c=3";
+    headers["set-cookie"] = ["u=3", "v=4"];
+  }
+
+  const triggers: Record<string, (request: Request) => unknown> = {
+    none: () => {},
+    get: (request) => request.headers.get("user-agent"),
+    iterate: (request) => [...request.headers],
+    forEach: (request) => request.headers.forEach(() => {}),
+    set: (request) => request.headers.set("x-other", "1"),
+    append: (request) => request.headers.append("x-other", "1"),
+    delete: (request) => request.headers.delete("x-other"),
+    clone: (request) => request.clone(),
+    text: (request) => request.text(),
+    formData: (request) => request.formData().catch(() => {}),
+  };
+
+  async function fetchHandler(request: any): Promise<Response> {
+    const nodeReq = request.runtime.node.req;
+    edit(nodeReq.headers);
+    await triggers[new URL(request.url).searchParams.get("trigger")!](request);
+    const { headers } = request;
+    return Response.json({
+      get: Object.fromEntries(names.map((n) => [n, headers.get(n)])),
+      has: Object.fromEntries(names.map((n) => [n, headers.has(n)])),
+      setCookie: headers.getSetCookie(),
+      entries: Object.fromEntries([...headers].filter(([n]) => names.includes(n))),
+    });
+  }
+
+  function assertResult(result: any) {
+    expect(result.get).toEqual(expected);
+    expect(result.has).toEqual(
+      Object.fromEntries(Object.entries(expected).map(([n, v]) => [n, v !== null])),
+    );
+    expect(result.setCookie).toEqual(["u=3", "v=4"]);
+    const { "set-cookie": _, ...rest } = expected;
+    const { "set-cookie": __, ...entries } = result.entries;
+    expect(entries).toEqual(Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null)));
+  }
+
+  test.each(Object.keys(triggers))("HTTP/1.1 (%s)", async (trigger) => {
+    const server = serve({ hostname: "127.0.0.1", port: 0, silent: true, fetch: fetchHandler });
+    await server.ready();
+    try {
+      const { hostname, port } = new URL(server.url!);
+      const body = await new Promise<string>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname,
+            port,
+            path: `/?trigger=${trigger}`,
+            headers: ["host", `${hostname}:${port}`, "connection", "close", ...rawHeaders] as any,
+          },
+          (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => (body += chunk));
+            res.on("end", () => resolve(body));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      assertResult(JSON.parse(body));
+    } finally {
+      await server.close(true);
+    }
+  });
+
+  // Shaped like `Http2ServerRequest`: null-prototype headers with pseudo-headers.
+  test("HTTP/2 shape", () => {
+    const create = () => {
+      const headers = Object.assign(Object.create(null), {
+        ":path": "/",
+        "if-none-match": '"a"',
+        range: "bytes=0-1",
+      });
+      headers["if-none-match"] = '"pinned"';
+      return new NodeRequestHeaders({
+        httpVersionMajor: 2,
+        rawHeaders: [
+          ...[":path", "/", "if-none-match", '"a"', "if-none-match", '"b"'],
+          ...["range", "bytes=0-1", "range", "bytes=4-5"],
+        ],
+        headers,
+      } as any);
+    };
+    const entries = { "if-none-match": '"pinned"', range: "bytes=0-1, bytes=4-5" };
+    expect(create().get("if-none-match")).toBe(entries["if-none-match"]);
+    expect(create().get("range")).toBe(entries.range);
+    expect(Object.fromEntries(create())).toEqual(entries);
+  });
+});
