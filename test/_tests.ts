@@ -47,6 +47,12 @@ export function addTests(opts: {
     });
   });
 
+  test("request.waitUntil works through a Proxy returning bound methods", async () => {
+    const response = await fetch(url("/wait-until-proxy"));
+    expect(await response.text()).toBe("ok");
+    expect(response.status).toBe(200);
+  });
+
   test("extended request instanceof Request", async () => {
     const response = await fetch(url("/extended-req-instanceof"));
     expect(response.status).toBe(200);

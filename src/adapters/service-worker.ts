@@ -94,6 +94,8 @@ class ServiceWorkerServer implements Server<ServiceWorkerHandler> {
       this.#fetchListener = (event) => {
         Object.defineProperty(event.request, "waitUntil", {
           value: event.waitUntil.bind(event),
+          writable: true,
+          configurable: true,
         });
         // `respondWith` must be called synchronously (before the event
         // dispatch completes), passing a promise that resolves the response.

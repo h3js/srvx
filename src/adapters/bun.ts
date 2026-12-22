@@ -57,7 +57,7 @@ class BunServer implements Server<BunFetchHandler> {
 
     this.fetch = (request, server) => {
       Object.defineProperties(request, {
-        waitUntil: { value: this.#wait?.waitUntil },
+        waitUntil: { value: this.#wait?.waitUntil, writable: true, configurable: true },
         runtime: {
           enumerable: true,
           value: { name: "bun", bun: { server } },

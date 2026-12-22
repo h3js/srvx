@@ -71,6 +71,16 @@ describe("cloudflare adapter", () => {
       expect(ctx.waitUntil).toHaveBeenCalledWith(p);
     });
 
+    test("request.waitUntil is writable and configurable", async () => {
+      const server = serve({ manual: true, fetch: () => new Response("ok") });
+      const req = new Request("http://localhost/");
+      await server.fetch(req as any, {} as any, mockContext());
+      expect(Object.getOwnPropertyDescriptor(req, "waitUntil")).toMatchObject({
+        writable: true,
+        configurable: true,
+      });
+    });
+
     test("sets request.ip from cf-connecting-ip and it is configurable", async () => {
       let ip: string | null | undefined;
       const server = serve({

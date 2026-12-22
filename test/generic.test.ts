@@ -31,6 +31,16 @@ describe("generic adapter", () => {
     expect(hadWaitUntil).toBe(true);
   });
 
+  test("request.waitUntil is writable and configurable", async () => {
+    const server = serve({ fetch: () => new Response("ok") });
+    const req = new Request("http://localhost/");
+    await server.fetch(req);
+    expect(Object.getOwnPropertyDescriptor(req, "waitUntil")).toMatchObject({
+      writable: true,
+      configurable: true,
+    });
+  });
+
   test("keeps an existing request.waitUntil", async () => {
     const platformPromises: Promise<unknown>[] = [];
     const platformWaitUntil = (promise: Promise<unknown>) => {
