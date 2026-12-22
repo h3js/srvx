@@ -55,6 +55,16 @@ describe("bunny adapter", () => {
     expect(waitUntilSpy).toHaveBeenCalledWith(p);
   });
 
+  test("request.waitUntil is writable and configurable", async () => {
+    const server = serve({ manual: true, fetch: () => new Response("ok") });
+    const req = new Request("http://localhost/");
+    await server.fetch(req);
+    expect(Object.getOwnPropertyDescriptor(req, "waitUntil")).toMatchObject({
+      writable: true,
+      configurable: true,
+    });
+  });
+
   test("sets request.ip from x-real-ip and request.runtime", async () => {
     let registered: ((req: Request) => Response | Promise<Response>) | undefined;
     vi.stubGlobal("Bunny", { v1: { serve: (h: any) => (registered = h) } });

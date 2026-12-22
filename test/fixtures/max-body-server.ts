@@ -10,6 +10,10 @@ serve({
   maxRequestBodySize: 8,
   fetch: async (req) => {
     try {
+      if (new URL(req.url).pathname === "/wait-until") {
+        // With a body, `req` can be the binding Proxy of `limitRequestBody`
+        req.waitUntil!(Promise.resolve());
+      }
       // Read via the whole native body path so streaming/native reads are exercised.
       const body = await req.arrayBuffer();
       return new Response(`OK:${body.byteLength}`);

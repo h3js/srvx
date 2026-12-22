@@ -140,6 +140,17 @@ export const fixture: (
         case "/ip": {
           return new _Response(`ip: ${req.ip}`);
         }
+        case "/wait-until-proxy": {
+          // Wrappers (such as Nuxt) proxy the request and return bound methods
+          const proxied = new Proxy(req, {
+            get(target, key) {
+              const value = Reflect.get(target, key, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+          proxied.waitUntil!(Promise.resolve());
+          return new _Response("ok");
+        }
         case "/tls": {
           return Response.json({
             hasTls: !!req.tls,

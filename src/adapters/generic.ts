@@ -33,7 +33,7 @@ class GenericServer implements Server {
       // Keep the `waitUntil` of the platform (or an outer server) if the request already has one
       if (typeof (request as ServerRequest).waitUntil !== "function") {
         Object.defineProperties(request, {
-          waitUntil: { value: this.#wait.waitUntil },
+          waitUntil: { value: this.#wait.waitUntil, writable: true, configurable: true },
         });
       }
       return Promise.resolve(fetchHandler(request));

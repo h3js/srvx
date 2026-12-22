@@ -48,7 +48,7 @@ class BunnyServer implements Server {
     this.fetch = (request: Request) => {
       Object.defineProperties(request, {
         runtime: { enumerable: true, value: { name: "bunny" } },
-        waitUntil: { value: waitUntil },
+        waitUntil: { value: waitUntil, writable: true, configurable: true },
         ip: {
           enumerable: true,
           get() {

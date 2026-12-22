@@ -57,6 +57,18 @@ describe("service-worker adapter", () => {
     expect(event.respondWith.mock.calls[0][0]).toBeInstanceOf(Promise);
   });
 
+  it("sets a writable and configurable request.waitUntil", () => {
+    serve({ fetch: () => new Response("ok") });
+    const event = createFetchEvent("http://localhost/");
+
+    listeners.fetch(event);
+
+    expect(Object.getOwnPropertyDescriptor(event.request, "waitUntil")).toMatchObject({
+      writable: true,
+      configurable: true,
+    });
+  });
+
   it("serves non-404 responses from the handler", async () => {
     serve({ fetch: () => new Response("hello", { status: 200 }) });
     // A path with a file extension (previously bypassed by the removed regex).

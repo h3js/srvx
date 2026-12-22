@@ -68,7 +68,7 @@ class DenoServer implements Server<DenoFetchHandler> {
         request = limitRequestBody(request, maxRequestBodySize);
       }
       Object.defineProperties(request, {
-        waitUntil: { value: this.#wait?.waitUntil },
+        waitUntil: { value: this.#wait?.waitUntil, writable: true, configurable: true },
         runtime: {
           enumerable: true,
           value: { name: "deno", deno: { info, server: this.deno?.server } },
