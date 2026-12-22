@@ -11,6 +11,17 @@ export class WebIncomingMessage extends IncomingMessage {
 
     this.#socket = socket;
 
+    // Node <24 has no `IncomingMessage#signal`, and the inherited one (Node 24, Bun)
+    // follows the synthetic message, not the client: expose the web request's signal.
+    // Writable, so middleware can still assign its own `req.signal`.
+    if (req.signal) {
+      Object.defineProperty(this, "signal", {
+        configurable: true,
+        writable: true,
+        value: req.signal,
+      });
+    }
+
     this.method = req.method;
     const url = (req._url ??= new FastURL(req.url));
     this.url = url.pathname + url.search;

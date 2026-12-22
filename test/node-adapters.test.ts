@@ -228,6 +228,34 @@ describe("adapters", () => {
     expect(await res.text()).toBe("ok");
   });
 
+  test.skipIf(noBridge)("toFetchHandler gives the node handler the request signal", async () => {
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const webHandler = toFetchHandler((req: NodeServerRequest, res: NodeServerResponse) => {
+      seen = (req as NodeServerRequest & { signal?: AbortSignal }).signal;
+      res.end("ok");
+    });
+
+    const res = await webHandler(new Request("http://localhost/", { signal: controller.signal }));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("ok");
+    expect(seen).toBeDefined();
+    expect(seen!.aborted).toBe(false);
+
+    controller.abort();
+    expect(seen!.aborted).toBe(true);
+  });
+
+  test.skipIf(noBridge)("toFetchHandler lets a node handler assign `req.signal`", async () => {
+    const own = new AbortController().signal;
+    const webHandler = toFetchHandler((req: any, res: NodeServerResponse) => {
+      req.signal = own;
+      res.end(String(req.signal === own));
+    });
+    const res = await webHandler(new Request("http://localhost/"));
+    expect(await res.text()).toBe("true");
+  });
+
   test.skipIf(noBridge)("toNodeHandler", async () => {
     const nodeHandler = toNodeHandler(simpleWebHandler);
     expect(nodeHandler.__fetchHandler).toBe(simpleWebHandler);
