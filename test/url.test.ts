@@ -1,6 +1,7 @@
 import http from "node:http";
 import net from "node:net";
 import { parse as legacyParse } from "node:url";
+import { inspect } from "node:util";
 import { describe, test, expect, vi } from "vitest";
 import { FastURL } from "../src/_url.ts";
 import { serve } from "../src/adapters/node.ts";
@@ -33,6 +34,52 @@ const urlProps = [
 ] as URLPropName[];
 
 describe("FastURL", () => {
+  describe.each(["entries", "keys", "values", Symbol.iterator] as const)(
+    "searchParams iterator (%s)",
+    (method) => {
+      test("stays live after mutation", () => {
+        const fast = new FastURL("/p?a=1");
+        const native = new URL("http://localhost/p?a=1");
+        const actual = fast.searchParams[method]();
+        const expected = native.searchParams[method]();
+
+        expect(actual.next()).toEqual(expected.next());
+        fast.searchParams.append("b", "2");
+        native.searchParams.append("b", "2");
+        expect([...actual]).toEqual([...expected]);
+      });
+
+      test("keeps its position when params shrink and grow again", () => {
+        const run = (url: URL) => {
+          const iterator = url.searchParams[method]();
+          const results = [iterator.next(), iterator.next()];
+          url.search = "";
+          results.push(iterator.next());
+          url.search = "?x=1&y=2&z=3";
+          results.push(iterator.next(), iterator.next());
+          return results;
+        };
+        expect(run(new FastURL("/p?a=1&b=2"))).toEqual(run(new URL("http://localhost/p?a=1&b=2")));
+      });
+
+      test("read-only iteration does not deopt to native URL parsing", () => {
+        // Native parsing would lowercase the host and drop the default port.
+        const url = new FastURL({
+          protocol: "http:",
+          host: "EXAMPLE.com:80",
+          pathname: "/p",
+          search: "?a=1&b=2",
+        });
+        expect([...url.searchParams[method]()]).toHaveLength(2);
+        expect(url.href).toBe("http://EXAMPLE.com:80/p?a=1&b=2");
+      });
+
+      test("can be inspected", () => {
+        expect(() => inspect(new FastURL("/p?a=1").searchParams[method]())).not.toThrow();
+      });
+    },
+  );
+
   test("invalid protocol", () => {
     expect(new FastURL("http:/example.com/foo").pathname).toBe("/foo");
   });
