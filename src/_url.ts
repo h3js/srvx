@@ -62,6 +62,9 @@ export const FastURL: { new (url: string | URLInit): URL & { _url: URL } } =
   /* @__PURE__ */ (() => {
     const NativeURL = globalThis.URL;
     const NativeSearchParams = globalThis.URLSearchParams;
+    // `%IteratorPrototype%`: the native params iterator prototype has brand checks
+    // (e.g. Node's custom inspect) that throw on wrapped iterators.
+    const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
 
     /**
      * Facade handed out by `FastURL`'s `searchParams` getter on the fast path so
@@ -142,22 +145,47 @@ export const FastURL: { new (url: string | URLInit): URL & { _url: URL } } =
         this.#mutable().sort();
       }
 
-      // Iterators can outlive the current call, so use the URL-backed store
-      // before handing them out. Later mutations then reach the same iterator.
+      // Read-only iteration stays on the fast path. Iterators can outlive a deopt,
+      // which swaps the backing store via `_adopt`: resume at the same position in
+      // the new one so they stay live like native.
+      #iterate(method: "entries" | "keys" | "values"): any {
+        let params = this._params;
+        let iterator: Iterator<unknown> = params[method]();
+        let visited = 0;
+        return {
+          __proto__: IteratorPrototype,
+          next: () => {
+            if (this.#params !== params) {
+              const resumed: Iterator<unknown> = this.#params![method]();
+              for (let i = 0; i < visited; i++) {
+                // Shrunk below our position: retry on the next call, as native
+                // iterators keep their position and continue if it grows again.
+                if (resumed.next().done) return { value: undefined, done: true };
+              }
+              params = this.#params!;
+              iterator = resumed;
+            }
+            const next = iterator.next();
+            if (!next.done) visited++;
+            return next;
+          },
+        };
+      }
+
       entries() {
-        return this.#mutable().entries();
+        return this.#iterate("entries");
       }
 
       keys() {
-        return this.#mutable().keys();
+        return this.#iterate("keys");
       }
 
       values() {
-        return this.#mutable().values();
+        return this.#iterate("values");
       }
 
       [Symbol.iterator]() {
-        return this.entries();
+        return this.#iterate("entries");
       }
 
       forEach(
