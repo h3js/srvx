@@ -1,3 +1,4 @@
+import { IncomingMessage } from "node:http";
 import type { NodeServerRequest } from "../../types.ts";
 import { lazyInherit } from "../../_inherit.ts";
 
@@ -69,26 +70,26 @@ const _nonJoinedHeaders = /* @__PURE__ */ new Map<string, number>([
 // WHATWG header name token (RFC 9110 field-name)
 const _validHeaderNameRE = /^[!#$%&'*+\-.^_`|~\dA-Za-z]+$/;
 
-/** Values of every `lowerName` occurrence in `rawHeaders`, joined with ", ". */
-function _joinRaw(rawHeaders: string[], lowerName: string): string | undefined {
+/**
+ * Values of every `lowerName` occurrence in `rawHeaders`, joined with ", ".
+ * With `current`, returns it as is unless it equals the first occurrence.
+ */
+function _joinRaw(rawHeaders: string[], lowerName: string, current?: string): string | undefined {
   let joined: string | undefined;
   for (let i = 0; i < rawHeaders.length; i += 2) {
     const key = rawHeaders[i];
     if (key.length === lowerName.length && key.toLowerCase() === lowerName) {
-      joined = joined === undefined ? rawHeaders[i + 1] : `${joined}, ${rawHeaders[i + 1]}`;
+      const value = rawHeaders[i + 1];
+      if (joined !== undefined) {
+        joined += `, ${value}`;
+      } else if (current !== undefined && value !== current) {
+        return current;
+      } else {
+        joined = value;
+      }
     }
   }
-  return joined;
-}
-
-/** First `lowerName` value in `rawHeaders`: what Node.js keeps of a collapsed header. */
-function _firstRaw(rawHeaders: string[], lowerName: string): string | undefined {
-  for (let i = 0; i < rawHeaders.length; i += 2) {
-    const key = rawHeaders[i];
-    if (key.length === lowerName.length && key.toLowerCase() === lowerName) {
-      return rawHeaders[i + 1];
-    }
-  }
+  return joined ?? current;
 }
 
 /**
@@ -101,11 +102,56 @@ function _firstRaw(rawHeaders: string[], lowerName: string): string | undefined 
  */
 function _resolveValue(req: NodeServerRequest, lowerName: string, value: string): string {
   const kind = _nonJoinedHeaders.get(lowerName);
-  return kind !== undefined &&
-    (kind === _H1 || req.httpVersionMajor === 2) &&
-    _firstRaw(req.rawHeaders, lowerName) === value
-    ? _joinRaw(req.rawHeaders, lowerName)!
+  return kind !== undefined && (kind === _H1 || req.httpVersionMajor === 2)
+    ? _joinRaw(req.rawHeaders, lowerName, value)!
     : value;
+}
+
+let _kHeaders: symbol | undefined;
+let _kHeadersProbed = false;
+
+/**
+ * Whether Node has not built the lazy `req.headers` yet, so it cannot have been
+ * edited and `rawHeaders` can be used without paying for building it.
+ *
+ * Node keeps `null` under a private symbol until the first access. This is
+ * probed once; where it does not hold (Bun, Deno, HTTP/2, mocks, or a future
+ * Node.js) the result is `false`, which is only slower.
+ */
+function _isUntouched(req: NodeServerRequest): boolean {
+  if (!_kHeadersProbed) {
+    _kHeadersProbed = true;
+    try {
+      const probe: any = new IncomingMessage(null as any);
+      const symbol = Object.getOwnPropertySymbols(probe).find((s) => s.description === "kHeaders");
+      if (symbol && probe[symbol] === null && probe.headers && probe[symbol] === probe.headers) {
+        _kHeaders = symbol;
+      }
+    } catch {
+      // Not supported by this runtime
+    }
+  }
+  return (
+    _kHeaders !== undefined && (req as any)[_kHeaders] === null && !Object.hasOwn(req, "headers")
+  );
+}
+
+/** Append unedited `rawHeaders` of an HTTP/1 request. */
+function _appendRaw(headers: globalThis.Headers, rawHeaders: string[]): void {
+  let cookie: string | undefined;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    const key = rawHeaders[i];
+    const value = rawHeaders[i + 1];
+    if (key.length === 6 && key.toLowerCase() === "cookie") {
+      // Repeats join with "; " like in `req.headers`
+      cookie = cookie === undefined ? value : `${cookie}; ${value}`;
+    } else {
+      headers.append(key, value);
+    }
+  }
+  if (cookie !== undefined) {
+    headers.append("cookie", cookie);
+  }
 }
 
 export type NodeRequestHeaders = InstanceType<typeof NodeRequestHeaders>;
@@ -142,14 +188,18 @@ export const NodeRequestHeaders: {
     }
 
     /**
-     * Native Headers built from the current `req.headers` (not `rawHeaders`,
-     * which never reflects edits), so it agrees with the fast path reads.
+     * Native Headers built from the current `req.headers` (`rawHeaders` never
+     * reflects edits, so it is only used while there can be none), so it agrees with the fast path reads.
      * It is a snapshot: later `req.headers` edits are not picked up.
      */
     get _headers() {
       if (!this.#headers) {
         const headers = new NativeHeaders();
         const req = this.#req;
+        if (_isUntouched(req)) {
+          _appendRaw(headers, req.rawHeaders);
+          return (this.#headers = headers);
+        }
         const nodeHeaders = req.headers;
         for (const key of Object.keys(nodeHeaders)) {
           // Skip HTTP/2 pseudo-headers (`:method`, `:path`, …) and keys added

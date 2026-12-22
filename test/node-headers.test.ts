@@ -14,6 +14,9 @@ import { NodeRequestHeaders } from "../src/adapters/_node/headers.ts";
 import { serve } from "../src/adapters/node.ts";
 import { getTLSCert } from "./_utils.ts";
 
+const isBun = !!(globalThis as any).Bun;
+const isDeno = !!(globalThis as any).Deno;
+
 function mockReq(rawHeaders: string[], headers: Record<string, string | string[]>) {
   return { rawHeaders, headers } as any;
 }
@@ -623,6 +626,40 @@ describe("NodeRequestHeaders with edited req.headers", () => {
     expect(create().get("if-none-match")).toBe(entries["if-none-match"]);
     expect(create().get("range")).toBe(entries.range);
     expect(Object.fromEntries(create())).toEqual(entries);
+  });
+
+  // Node builds `req.headers` lazily: unread, it cannot have been edited.
+  describe("lazy req.headers", () => {
+    const create = () => {
+      const req: any = new http.IncomingMessage(null as any);
+      const raw = ["X-A", "1", "Authorization", "a", "authorization", "b", "Cookie", "a=1"];
+      raw.push("cookie", "b=2", "Set-Cookie", "s=1", "set-cookie", "t=2", "__proto__", "p");
+      req._addHeaderLines(raw, raw.length);
+      return req;
+    };
+
+    test.skipIf(isBun || isDeno)("same result whether or not it was read", () => {
+      const read = create();
+      expect(read.headers["x-a"]).toBe("1");
+      const untouched = [...new NodeRequestHeaders(create())];
+      expect(untouched).toEqual([...new NodeRequestHeaders(read)]);
+      expect(untouched).toContainEqual(["authorization", "a, b"]);
+      expect(untouched).toContainEqual(["cookie", "a=1; b=2"]);
+      expect(untouched).toContainEqual(["__proto__", "p"]);
+    });
+
+    test.skipIf(isBun || isDeno)("honors a replaced object", () => {
+      const assigned = create();
+      assigned.headers = { "x-b": "2" };
+      const defined = create();
+      Object.defineProperty(defined, "headers", { value: { "x-b": "2" } });
+      for (const req of [assigned, defined]) {
+        const headers = Object.fromEntries(new NodeRequestHeaders(req));
+        expect(headers).toMatchObject({ "x-b": "2" });
+        expect(headers).not.toHaveProperty("x-a");
+        expect(headers).not.toHaveProperty("authorization");
+      }
+    });
   });
 
   // Native Headers rejects these: they must not fail the whole request, nor
