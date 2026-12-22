@@ -131,9 +131,27 @@ function _isUntouched(req: NodeServerRequest): boolean {
       // Not supported by this runtime
     }
   }
+  // A subclass (`node.IncomingMessage` option) may override the getter, so only
+  // plain instances qualify.
   return (
-    _kHeaders !== undefined && (req as any)[_kHeaders] === null && !Object.hasOwn(req, "headers")
+    _kHeaders !== undefined &&
+    (req as any)[_kHeaders] === null &&
+    Object.getPrototypeOf(req) === IncomingMessage.prototype &&
+    !Object.hasOwn(req, "headers")
   );
+}
+
+/**
+ * Append a value of `req.headers`, omitting an edit native Headers cannot
+ * represent (non-latin1 value, line break, invalid name) rather than failing
+ * the request.
+ */
+function _tryAppend(headers: globalThis.Headers, name: string, value: string): void {
+  try {
+    headers.append(name, value);
+  } catch {
+    // Invalid name or value
+  }
 }
 
 /** Append unedited `rawHeaders` of an HTTP/1 request. */
@@ -208,17 +226,12 @@ export const NodeRequestHeaders: {
             continue;
           }
           const value = nodeHeaders[key];
-          try {
-            if (typeof value === "string") {
-              headers.append(key, _resolveValue(req, key, value));
-            } else if (Array.isArray(value)) {
-              for (const item of value) {
-                headers.append(key, item);
-              }
+          if (typeof value === "string") {
+            _tryAppend(headers, key, _resolveValue(req, key, value));
+          } else if (Array.isArray(value)) {
+            for (const item of value) {
+              _tryAppend(headers, key, item);
             }
-          } catch {
-            // An edit native Headers cannot represent (non-latin1 value, line
-            // break, invalid name): omit it rather than fail the request.
           }
         }
         // A `__proto__` header is swallowed by the `req.headers` prototype
@@ -249,7 +262,7 @@ export const NodeRequestHeaders: {
       }
       if (Array.isArray(value)) {
         // Only set-cookie is array-valued in `req.headers`
-        return value.join(", ");
+        return value.length > 0 ? value.join(", ") : null;
       }
       // Absent, or a non-string artifact from `req.headers`'s prototype
       // (`toString`, …). A real `__proto__` header never lands as an own key
@@ -274,7 +287,7 @@ export const NodeRequestHeaders: {
       // Only strings and arrays count, as in get(): an edit may leave others.
       if (Object.hasOwn(this.#req.headers, lower)) {
         const value = this.#req.headers[lower];
-        return typeof value === "string" || Array.isArray(value);
+        return typeof value === "string" || (Array.isArray(value) && value.length > 0);
       }
       // `__proto__` never lands as an own key (see get()); invalid names need
       // native error semantics.

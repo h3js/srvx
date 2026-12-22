@@ -662,6 +662,35 @@ describe("NodeRequestHeaders with edited req.headers", () => {
     });
   });
 
+  test("honors a subclass overriding the headers getter", () => {
+    class CustomMessage extends http.IncomingMessage {}
+    Object.defineProperty(CustomMessage.prototype, "headers", {
+      get: () => ({ host: "localhost", "x-a": "custom" }),
+      set: () => {},
+    });
+    const req: any = new CustomMessage(null as any);
+    req.rawHeaders.push("X-A", "client");
+    expect(Object.fromEntries(new NodeRequestHeaders(req))).toMatchObject({ "x-a": "custom" });
+  });
+
+  test("keeps valid set-cookie items around an invalid one", () => {
+    const headers = new NodeRequestHeaders(
+      mockReq([], { "set-cookie": ["a=1", "bad\nvalue", "b=2"] }),
+    );
+    expect([...headers]).toEqual([
+      ["set-cookie", "a=1"],
+      ["set-cookie", "b=2"],
+    ]);
+  });
+
+  test("treats an empty array as absent before and after iteration", () => {
+    const headers = new NodeRequestHeaders(mockReq(["set-cookie", "s=1"], { "set-cookie": [] }));
+    const read = () => [headers.get("set-cookie"), headers.has("set-cookie")];
+    expect(read()).toEqual([null, false]);
+    expect([...headers]).toEqual([]);
+    expect(read()).toEqual([null, false]);
+  });
+
   // Native Headers rejects these: they must not fail the whole request, nor
   // bring back the original value.
   test.each([
