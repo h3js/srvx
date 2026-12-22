@@ -11,16 +11,13 @@ export class WebIncomingMessage extends IncomingMessage {
 
     this.#socket = socket;
 
-    // `IncomingMessage` only exposes `signal` from Node 24, so on the earlier
-    // versions srvx supports (engines: `>=20.16.0`) a converted node handler had
-    // no way to observe a client disconnect and kept running after the client was
-    // gone. On Node 24 the inherited signal is tied to the socket rather than to
-    // the request, so it is not the one a handler should see either. Define the
-    // request's own signal here so a handler behaves the same way on every
-    // version.
+    // Node <24 has no `IncomingMessage#signal`, and the inherited one (Node 24, Bun)
+    // follows the synthetic message, not the client: expose the web request's signal.
+    // Writable, so middleware can still assign its own `req.signal`.
     if (req.signal) {
       Object.defineProperty(this, "signal", {
         configurable: true,
+        writable: true,
         value: req.signal,
       });
     }
