@@ -14,6 +14,9 @@ import { NodeRequestHeaders } from "../src/adapters/_node/headers.ts";
 import { serve } from "../src/adapters/node.ts";
 import { getTLSCert } from "./_utils.ts";
 
+const isBun = !!(globalThis as any).Bun;
+const isDeno = !!(globalThis as any).Deno;
+
 function mockReq(rawHeaders: string[], headers: Record<string, string | string[]>) {
   return { rawHeaders, headers } as any;
 }
@@ -464,3 +467,241 @@ function rawHttp2Request(
     });
   });
 }
+
+// `rawHeaders` never reflects `req.headers` edits (Connect-style middleware in
+// front of the handler), so no read path may fall back to the original values.
+describe("NodeRequestHeaders with edited req.headers", () => {
+  const fields: [string, string][] = [
+    ["x-removed", "1"],
+    ["x-unset", "1"],
+    ["x-number", "1"],
+    ["x-edited", "1"],
+    ["x-joined", "1"],
+    ["x-joined", "2"],
+    ["authorization", "client-1"],
+    ["authorization", "client-2"],
+    ["proxy-authorization", "client-1"],
+    ["proxy-authorization", "client-2"],
+    ["user-agent", "ua-1"],
+    ["user-agent", "ua-2"],
+    ["cookie", "a=1"],
+    ["cookie", "b=2"],
+    ["set-cookie", "s=1"],
+    ["set-cookie", "t=2"],
+  ];
+  const expected = {
+    "x-removed": null,
+    "x-unset": null,
+    "x-number": null,
+    "x-edited": "edited",
+    "x-added": "added",
+    // Equal to the first occurrence, but Node joins this one: still an edit
+    "x-joined": "1",
+    authorization: "pinned",
+    "proxy-authorization": null,
+    // Not edited: repeats are still joined
+    "user-agent": "ua-1, ua-2",
+    cookie: "c=3",
+    "set-cookie": "u=3, v=4",
+  };
+  const names = Object.keys(expected);
+
+  function edit(headers: http.IncomingHttpHeaders) {
+    delete headers["x-removed"];
+    headers["x-unset"] = undefined;
+    headers["x-number"] = 5 as any;
+    headers["x-edited"] = "edited";
+    headers["x-added"] = "added";
+    headers["x-joined"] = "1";
+    headers.authorization = "pinned";
+    delete headers["proxy-authorization"];
+    headers.cookie = "c=3";
+    headers["set-cookie"] = ["u=3", "v=4"];
+  }
+
+  const triggers: Record<string, (request: Request) => unknown> = {
+    none: () => {},
+    get: (request) => request.headers.get("user-agent"),
+    iterate: (request) => [...request.headers],
+    forEach: (request) => request.headers.forEach(() => {}),
+    set: (request) => request.headers.set("x-other", "1"),
+    append: (request) => request.headers.append("x-other", "1"),
+    delete: (request) => request.headers.delete("x-other"),
+    clone: (request) => request.clone(),
+    formData: (request) => request.formData().catch(() => {}),
+  };
+
+  async function fetchHandler(request: any): Promise<Response> {
+    const nodeReq = request.runtime.node.req;
+    edit(nodeReq.headers);
+    await triggers[new URL(request.url).searchParams.get("trigger")!](request);
+    const { headers } = request;
+    return Response.json({
+      get: Object.fromEntries(names.map((n) => [n, headers.get(n)])),
+      has: Object.fromEntries(names.map((n) => [n, headers.has(n)])),
+      setCookie: headers.getSetCookie(),
+      entries: Object.fromEntries([...headers].filter(([n]) => names.includes(n))),
+    });
+  }
+
+  function assertResult(result: any) {
+    expect(result.get).toEqual(expected);
+    expect(result.has).toEqual(
+      Object.fromEntries(Object.entries(expected).map(([n, v]) => [n, v !== null])),
+    );
+    expect(result.setCookie).toEqual(["u=3", "v=4"]);
+    const { "set-cookie": _, ...rest } = expected;
+    const { "set-cookie": __, ...entries } = result.entries;
+    expect(entries).toEqual(Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null)));
+  }
+
+  test.each(Object.keys(triggers))("HTTP/1.1 (%s)", async (trigger) => {
+    const server = serve({ hostname: "127.0.0.1", port: 0, silent: true, fetch: fetchHandler });
+    await server.ready();
+    try {
+      const { hostname, port } = new URL(server.url!);
+      const body = await new Promise<string>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname,
+            port,
+            path: `/?trigger=${trigger}`,
+            headers: [
+              "host",
+              `${hostname}:${port}`,
+              "connection",
+              "close",
+              ...fields.flat(),
+            ] as any,
+          },
+          (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => (body += chunk));
+            res.on("end", () => resolve(body));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      assertResult(JSON.parse(body));
+    } finally {
+      await server.close(true);
+    }
+  });
+
+  test.each(Object.keys(triggers))("HTTP/2 (%s)", async (trigger) => {
+    const tls = await getTLSCert();
+    const server = serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      silent: true,
+      tls,
+      node: { http2: true, allowHTTP1: false } as any,
+      fetch: fetchHandler,
+    });
+    await server.ready();
+    try {
+      const res = await rawHttp2Request(Number(new URL(server.url!).port), tls.ca, [
+        [":method", "GET"],
+        [":scheme", "https"],
+        [":authority", "localhost"],
+        [":path", `/?trigger=${trigger}`],
+        ...fields,
+      ]);
+      assertResult(parseResponse(res));
+    } finally {
+      await server.close(true);
+    }
+  });
+
+  test("HTTP/2-only single-value headers", () => {
+    const create = () =>
+      new NodeRequestHeaders({
+        httpVersionMajor: 2,
+        rawHeaders: ["if-none-match", '"a"', "if-none-match", '"b"', "range", "1", "range", "2"],
+        headers: { "if-none-match": '"pinned"', range: "1" },
+      } as any);
+    const entries = { "if-none-match": '"pinned"', range: "1, 2" };
+    expect(create().get("if-none-match")).toBe(entries["if-none-match"]);
+    expect(create().get("range")).toBe(entries.range);
+    expect(Object.fromEntries(create())).toEqual(entries);
+  });
+
+  // Node builds `req.headers` lazily: unread, it cannot have been edited.
+  describe("lazy req.headers", () => {
+    const create = () => {
+      const req: any = new http.IncomingMessage(null as any);
+      const raw = ["X-A", "1", "Authorization", "a", "authorization", "b", "Cookie", "a=1"];
+      raw.push("cookie", "b=2", "Set-Cookie", "s=1", "set-cookie", "t=2", "__proto__", "p");
+      req._addHeaderLines(raw, raw.length);
+      return req;
+    };
+
+    test.skipIf(isBun || isDeno)("same result whether or not it was read", () => {
+      const read = create();
+      expect(read.headers["x-a"]).toBe("1");
+      const untouched = [...new NodeRequestHeaders(create())];
+      expect(untouched).toEqual([...new NodeRequestHeaders(read)]);
+      expect(untouched).toContainEqual(["authorization", "a, b"]);
+      expect(untouched).toContainEqual(["cookie", "a=1; b=2"]);
+      expect(untouched).toContainEqual(["__proto__", "p"]);
+    });
+
+    test.skipIf(isBun || isDeno)("honors a replaced object", () => {
+      const assigned = create();
+      assigned.headers = { "x-b": "2" };
+      const defined = create();
+      Object.defineProperty(defined, "headers", { value: { "x-b": "2" } });
+      for (const req of [assigned, defined]) {
+        const headers = Object.fromEntries(new NodeRequestHeaders(req));
+        expect(headers).toMatchObject({ "x-b": "2" });
+        expect(headers).not.toHaveProperty("x-a");
+        expect(headers).not.toHaveProperty("authorization");
+      }
+    });
+  });
+
+  test("honors a subclass overriding the headers getter", () => {
+    class CustomMessage extends http.IncomingMessage {}
+    Object.defineProperty(CustomMessage.prototype, "headers", {
+      get: () => ({ host: "localhost", "x-a": "custom" }),
+      set: () => {},
+    });
+    const req: any = new CustomMessage(null as any);
+    req.rawHeaders.push("X-A", "client");
+    expect(Object.fromEntries(new NodeRequestHeaders(req))).toMatchObject({ "x-a": "custom" });
+  });
+
+  test("keeps valid set-cookie items around an invalid one", () => {
+    const headers = new NodeRequestHeaders(
+      mockReq([], { "set-cookie": ["a=1", "bad\nvalue", "b=2"] }),
+    );
+    expect([...headers]).toEqual([
+      ["set-cookie", "a=1"],
+      ["set-cookie", "b=2"],
+    ]);
+  });
+
+  test("treats an empty array as absent before and after iteration", () => {
+    const headers = new NodeRequestHeaders(mockReq(["set-cookie", "s=1"], { "set-cookie": [] }));
+    const read = () => [headers.get("set-cookie"), headers.has("set-cookie")];
+    expect(read()).toEqual([null, false]);
+    expect([...headers]).toEqual([]);
+    expect(read()).toEqual([null, false]);
+  });
+
+  // Native Headers rejects these: they must not fail the whole request, nor
+  // bring back the original value.
+  test.each([
+    ["non-latin1 value", "x-user", "\u65E5\u672C"],
+    ["line break", "x-user", "a\nb"],
+    ["invalid name", "x user", "1"],
+  ])("omits an edit that is not a valid header (%s)", (_, name, value) => {
+    const headers = new NodeRequestHeaders(
+      mockReq(["x-user", "client", "x-a", "1"], { [name]: value, "x-a": "1" }),
+    );
+    expect([...headers]).toEqual([["x-a", "1"]]);
+    expect(headers.get("x-user")).toBe(null);
+  });
+});

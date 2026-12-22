@@ -1,3 +1,4 @@
+import { IncomingMessage } from "node:http";
 import type { NodeServerRequest } from "../../types.ts";
 import { lazyInherit } from "../../_inherit.ts";
 
@@ -69,18 +70,106 @@ const _nonJoinedHeaders = /* @__PURE__ */ new Map<string, number>([
 // WHATWG header name token (RFC 9110 field-name)
 const _validHeaderNameRE = /^[!#$%&'*+\-.^_`|~\dA-Za-z]+$/;
 
-function _isRepeated(rawHeaders: string[], lowerName: string): boolean {
-  let seen = false;
+/**
+ * Values of every `lowerName` occurrence in `rawHeaders`, joined with ", ".
+ * With `current`, returns it as is unless it equals the first occurrence.
+ */
+function _joinRaw(rawHeaders: string[], lowerName: string, current?: string): string | undefined {
+  let joined: string | undefined;
   for (let i = 0; i < rawHeaders.length; i += 2) {
     const key = rawHeaders[i];
     if (key.length === lowerName.length && key.toLowerCase() === lowerName) {
-      if (seen) {
-        return true;
+      const value = rawHeaders[i + 1];
+      if (joined !== undefined) {
+        joined += `, ${value}`;
+      } else if (current !== undefined && value !== current) {
+        return current;
+      } else {
+        joined = value;
       }
-      seen = true;
     }
   }
-  return false;
+  return joined ?? current;
+}
+
+/**
+ * Resolve a string value of `req.headers` to its WHATWG value.
+ *
+ * Node collapses repeated single-value headers (see `_nonJoinedHeaders`) to
+ * their first occurrence, so these are rejoined from `rawHeaders`, unless the
+ * value is no longer that first occurrence: then `req.headers` was edited (or
+ * Node already joined it) and the current value wins.
+ */
+function _resolveValue(req: NodeServerRequest, lowerName: string, value: string): string {
+  const kind = _nonJoinedHeaders.get(lowerName);
+  return kind !== undefined && (kind === _H1 || req.httpVersionMajor === 2)
+    ? _joinRaw(req.rawHeaders, lowerName, value)!
+    : value;
+}
+
+let _kHeaders: symbol | undefined;
+let _kHeadersProbed = false;
+
+/**
+ * Whether Node has not built the lazy `req.headers` yet, so it cannot have been
+ * edited and `rawHeaders` can be used without paying for building it.
+ *
+ * Node keeps `null` under a private symbol until the first access. This is
+ * probed once; where it does not hold (Bun, Deno, HTTP/2, mocks, or a future
+ * Node.js) the result is `false`, which is only slower.
+ */
+function _isUntouched(req: NodeServerRequest): boolean {
+  if (!_kHeadersProbed) {
+    _kHeadersProbed = true;
+    try {
+      const probe: any = new IncomingMessage(null as any);
+      const symbol = Object.getOwnPropertySymbols(probe).find((s) => s.description === "kHeaders");
+      if (symbol && probe[symbol] === null && probe.headers && probe[symbol] === probe.headers) {
+        _kHeaders = symbol;
+      }
+    } catch {
+      // Not supported by this runtime
+    }
+  }
+  // A subclass (`node.IncomingMessage` option) may override the getter, so only
+  // plain instances qualify.
+  return (
+    _kHeaders !== undefined &&
+    (req as any)[_kHeaders] === null &&
+    Object.getPrototypeOf(req) === IncomingMessage.prototype &&
+    !Object.hasOwn(req, "headers")
+  );
+}
+
+/**
+ * Append a value of `req.headers`, omitting an edit native Headers cannot
+ * represent (non-latin1 value, line break, invalid name) rather than failing
+ * the request.
+ */
+function _tryAppend(headers: globalThis.Headers, name: string, value: string): void {
+  try {
+    headers.append(name, value);
+  } catch {
+    // Invalid name or value
+  }
+}
+
+/** Append unedited `rawHeaders` of an HTTP/1 request. */
+function _appendRaw(headers: globalThis.Headers, rawHeaders: string[]): void {
+  let cookie: string | undefined;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    const key = rawHeaders[i];
+    const value = rawHeaders[i + 1];
+    if (key.length === 6 && key.toLowerCase() === "cookie") {
+      // Repeats join with "; " like in `req.headers`
+      cookie = cookie === undefined ? value : `${cookie}; ${value}`;
+    } else {
+      headers.append(key, value);
+    }
+  }
+  if (cookie !== undefined) {
+    headers.append("cookie", cookie);
+  }
 }
 
 export type NodeRequestHeaders = InstanceType<typeof NodeRequestHeaders>;
@@ -116,31 +205,42 @@ export const NodeRequestHeaders: {
       this.#headers = headers;
     }
 
+    /**
+     * Native Headers built from the current `req.headers` (`rawHeaders` never
+     * reflects edits, so it is only used while there can be none), so it agrees with the fast path reads.
+     * It is a snapshot: later `req.headers` edits are not picked up.
+     */
     get _headers() {
       if (!this.#headers) {
         const headers = new NativeHeaders();
-        const rawHeaders = this.#req.rawHeaders;
-        const len = rawHeaders.length;
-        let cookie: string | undefined;
-        for (let i = 0; i < len; i += 2) {
-          const key = rawHeaders[i];
-          if (key.charCodeAt(0) === 58 /* : */) {
-            // HTTP/2 pseudo-header (`:method`, `:path`, …)
-            continue;
-          }
-          const value = rawHeaders[i + 1];
-          if (key.length === 6 && key.toLowerCase() === "cookie") {
-            // HTTP/2 may split `cookie` into several fields (RFC 9113
-            // §8.2.3); they must rejoin with "; " like Node's `req.headers`.
-            // Joined here as not every runtime's native Headers special-cases
-            // cookie on append (Deno joins with ", ").
-            cookie = cookie === undefined ? value : `${cookie}; ${value}`;
-            continue;
-          }
-          headers.append(key, value);
+        const req = this.#req;
+        if (_isUntouched(req)) {
+          _appendRaw(headers, req.rawHeaders);
+          return (this.#headers = headers);
         }
-        if (cookie !== undefined) {
-          headers.append("cookie", cookie);
+        const nodeHeaders = req.headers;
+        for (const key of Object.keys(nodeHeaders)) {
+          // Skip HTTP/2 pseudo-headers (`:method`, `:path`, …) and keys added
+          // with uppercase letters, which the fast path does not see either.
+          if (key.charCodeAt(0) === 58 /* : */ || key !== key.toLowerCase()) {
+            continue;
+          }
+          const value = nodeHeaders[key];
+          if (typeof value === "string") {
+            _tryAppend(headers, key, _resolveValue(req, key, value));
+          } else if (Array.isArray(value)) {
+            for (const item of value) {
+              _tryAppend(headers, key, item);
+            }
+          }
+        }
+        // A `__proto__` header is swallowed by the `req.headers` prototype
+        // accessor on HTTP/1, only `rawHeaders` has it.
+        if (!Object.hasOwn(nodeHeaders, "__proto__")) {
+          const proto = _joinRaw(req.rawHeaders, "__proto__");
+          if (proto !== undefined) {
+            headers.append("__proto__", proto);
+          }
         }
         this.#headers = headers;
       }
@@ -158,21 +258,11 @@ export const NodeRequestHeaders: {
       }
       const value = this.#req.headers[lower];
       if (typeof value === "string") {
-        // Node collapses repeated single-value headers (authorization,
-        // content-type, and on HTTP/2 also if-none-match, range, …) to their
-        // first occurrence in `req.headers`, diverging from WHATWG ", " join
-        // semantics. Deopt to the rawHeaders-materialized Headers only when
-        // such a header actually repeats.
-        const kind = _nonJoinedHeaders.get(lower);
-        return kind !== undefined &&
-          (kind === _H1 || this.#req.httpVersionMajor === 2) &&
-          _isRepeated(this.#req.rawHeaders, lower)
-          ? this._headers.get(name)
-          : value;
+        return _resolveValue(this.#req, lower, value);
       }
       if (Array.isArray(value)) {
         // Only set-cookie is array-valued in `req.headers`
-        return value.join(", ");
+        return value.length > 0 ? value.join(", ") : null;
       }
       // Absent, or a non-string artifact from `req.headers`'s prototype
       // (`toString`, …). A real `__proto__` header never lands as an own key
@@ -194,8 +284,10 @@ export const NodeRequestHeaders: {
       }
       // Presence is unaffected by Node's duplicate collapsing/joining.
       // `hasOwn` guards against `req.headers` prototype hits (`toString`, …).
+      // Only strings and arrays count, as in get(): an edit may leave others.
       if (Object.hasOwn(this.#req.headers, lower)) {
-        return true;
+        const value = this.#req.headers[lower];
+        return typeof value === "string" || (Array.isArray(value) && value.length > 0);
       }
       // `__proto__` never lands as an own key (see get()); invalid names need
       // native error semantics.
