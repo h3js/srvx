@@ -40,4 +40,10 @@ export function maxRequestBodySizeTests(cmd: string): void {
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("OK:2");
   });
+
+  test("request.waitUntil works with a limited body", async () => {
+    const res = await fetch(`${baseURL}wait-until`, { method: "POST", body: "hi" });
+    expect(await res.text()).toBe("OK:2");
+    expect(res.status).toBe(200);
+  });
 }
