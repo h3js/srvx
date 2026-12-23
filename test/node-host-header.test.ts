@@ -181,6 +181,27 @@ describe("malformed Host header handling", () => {
     }
   });
 
+  test("request.url serializes the Host like native URL", async () => {
+    server = serve({
+      port: 0,
+      fetch(request) {
+        return new Response(request.url);
+      },
+    });
+    await server.ready();
+    const port = getPort(server);
+
+    for (const [host, url] of [
+      ["Example.COM:80", "http://example.com/"],
+      ["localhost:080", "http://localhost/"],
+      ["127.1:3000", "http://127.0.0.1:3000/"],
+      ["[0:0::1]", "http://[::1]/"],
+    ]) {
+      const result = await rawRequest(port, host);
+      expect(result.body, host).toBe(url);
+    }
+  });
+
   test("an unparseable Host does not 500 when the body builds the native Request", async () => {
     server = serve({
       port: 0,
@@ -317,6 +338,14 @@ describe("absolute-form request target", () => {
     expect(data.protocol).toBe("http:");
     expect(data.origin).toBe("http://evil.example.com");
     expect(data.url).toBe("http://evil.example.com/x");
+  });
+
+  test("the authority drops the default port of the transport protocol", async () => {
+    server = serve({ port: 0, fetch: (request) => new Response(request.url) });
+    await server.ready();
+    const result = await rawLine(getPort(server), "GET https://evil.example.com:80/x HTTP/1.1");
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toContain("http://evil.example.com/x");
   });
 
   test("userinfo is dropped instead of crashing the native Request (500)", async () => {

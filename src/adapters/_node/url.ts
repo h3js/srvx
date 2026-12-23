@@ -42,6 +42,7 @@ export class NodeRequestURL extends FastURL {
       (trusted && req.headers[":scheme"] === "https")
         ? "https:"
         : "http:";
+    host = serializeHost(protocol, host);
 
     if (path[0] === "/") {
       // origin-form: /path?query
@@ -82,7 +83,11 @@ export class NodeRequestURL extends FastURL {
         const targetPath = target.pathname;
         super({
           protocol,
-          host: targetHost ? (isValidHost(targetHost) ? targetHost : "_invalid_") : host,
+          host: targetHost
+            ? isValidHost(targetHost)
+              ? serializeHost(protocol, targetHost)
+              : "_invalid_"
+            : host,
           pathname: targetPath ? (targetPath[0] === "/" ? targetPath : `/${targetPath}`) : "/",
           search: target.search,
         });
@@ -92,6 +97,26 @@ export class NodeRequestURL extends FastURL {
       }
     }
   }
+}
+
+let _lastHostKey: string | undefined;
+let _lastSerializedHost = "";
+
+/**
+ * Serialize a host the way `new URL()` does (lowercase, no default port, canonical
+ * IP literals), so `href` does not change once a getter deoptimizes to native URL.
+ * Requests on one server nearly always share a host, so the last result is cached.
+ */
+function serializeHost(protocol: string, host: string): string {
+  const key = protocol + host;
+  if (key !== _lastHostKey) {
+    // Socket-derived hosts (e.g. an IPv6 zone id) may not parse: keep them as is.
+    _lastSerializedHost = URL.canParse(`${protocol}//${host}`)
+      ? new URL(`${protocol}//${host}`).host
+      : host;
+    _lastHostKey = key;
+  }
+  return _lastSerializedHost;
 }
 
 // The characters that make `parseurl` (Express, connect) hand an origin-form target
