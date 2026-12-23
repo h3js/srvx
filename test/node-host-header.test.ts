@@ -340,6 +340,14 @@ describe("absolute-form request target", () => {
     expect(data.url).toBe("http://evil.example.com/x");
   });
 
+  test("the authority drops the default port of the transport protocol", async () => {
+    server = serve({ port: 0, fetch: (request) => new Response(request.url) });
+    await server.ready();
+    const result = await rawLine(getPort(server), "GET https://evil.example.com:80/x HTTP/1.1");
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toContain("http://evil.example.com/x");
+  });
+
   test("userinfo is dropped instead of crashing the native Request (500)", async () => {
     const port = await serveURLInfo();
     const result = await rawLine(port, "GET http://evil.example.com@real.example/admin HTTP/1.1");

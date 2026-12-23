@@ -83,7 +83,11 @@ export class NodeRequestURL extends FastURL {
         const targetPath = target.pathname;
         super({
           protocol,
-          host: targetHost ? (isValidHost(targetHost) ? targetHost : "_invalid_") : host,
+          host: targetHost
+            ? isValidHost(targetHost)
+              ? serializeHost(protocol, targetHost)
+              : "_invalid_"
+            : host,
           pathname: targetPath ? (targetPath[0] === "/" ? targetPath : `/${targetPath}`) : "/",
           search: target.search,
         });
