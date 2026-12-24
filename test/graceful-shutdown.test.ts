@@ -28,6 +28,26 @@ describe("gracefulShutdownPlugin", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("honors an explicitly zero graceful timeout", async () => {
+    vi.useFakeTimers();
+    const listeners: Record<string, () => Promise<void>> = {};
+    vi.spyOn(process, "on").mockImplementation((event, listener) => {
+      listeners[event as string] = listener as () => Promise<void>;
+      return process;
+    });
+    const close = vi.fn((force?: boolean) =>
+      force ? Promise.resolve() : new Promise<void>(() => {}),
+    );
+    gracefulShutdownPlugin({
+      options: { gracefulShutdown: { gracefulTimeout: 0 }, silent: true },
+      close,
+    } as unknown as Server);
+    void listeners.SIGTERM!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close.mock.calls).toEqual([[], [true]]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("still force closes when the graceful deadline expires", async () => {
     vi.useFakeTimers();
     const listeners: Record<string, () => Promise<void>> = {};
