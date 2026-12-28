@@ -1,5 +1,10 @@
+// Node-specific microbench. On the other adapters (`bun.ts`, `deno.ts`,
+// `cloudflare.ts`, `generic.ts`, `service-worker.ts`, `bunny.ts`), srvx
+// exposes `FastResponse = globalThis.Response`, so there is nothing to
+// compare. This file imports the Node adapter's wrapper directly and is
+// run via `pnpm bench:response:node`.
 import { bench, compact, summary, group, run, do_not_optimize } from "mitata";
-import { FastResponse } from "../src/adapters/node.ts";
+import { FastResponse as NodeFastResponse } from "../src/adapters/node.ts";
 
 const body = "hi";
 const bodyBytes = new Uint8Array([104, 105]);
@@ -9,24 +14,27 @@ const headersInit = { headers: bodyHeaders } as const;
 const nullInit = { status: 404 } as const;
 
 const scenarios = {
-  "string body": [() => new Response(body), () => new FastResponse(body)],
+  "string body": [() => new Response(body), () => new NodeFastResponse(body)],
   "string body + status + statusText": [
     () => new Response(body, statusInit),
-    () => new FastResponse(body, statusInit),
+    () => new NodeFastResponse(body, statusInit),
   ],
   "string body + headers": [
     () => new Response(body, headersInit),
-    () => new FastResponse(body, headersInit),
+    () => new NodeFastResponse(body, headersInit),
   ],
-  "Uint8Array body": [() => new Response(bodyBytes), () => new FastResponse(bodyBytes)],
-  "null body + 404": [() => new Response(null, nullInit), () => new FastResponse(null, nullInit)],
+  "Uint8Array body": [() => new Response(bodyBytes), () => new NodeFastResponse(bodyBytes)],
+  "null body + 404": [
+    () => new Response(null, nullInit),
+    () => new NodeFastResponse(null, nullInit),
+  ],
   "construct + read .status": [
     () => {
       const r = new Response(body, statusInit);
       return [r.status];
     },
     () => {
-      const r = new FastResponse(body, statusInit);
+      const r = new NodeFastResponse(body, statusInit);
       return [r.status];
     },
   ],
@@ -36,7 +44,7 @@ const scenarios = {
       return [r.headers.get("x-test")];
     },
     () => {
-      const r = new FastResponse(body, headersInit);
+      const r = new NodeFastResponse(body, headersInit);
       return [r.headers.get("x-test")];
     },
   ],
@@ -57,7 +65,7 @@ for (const [name, [nativeFn, fastFn]] of Object.entries(scenarios)) {
     const fastFields = probe(fastRes);
     if (JSON.stringify(nativeFields) !== JSON.stringify(fastFields)) {
       throw new Error(
-        `FastResponse result differs from Response for "${name}":\n` +
+        `srvx FastResponse result differs from Response for "${name}":\n` +
           `  native: ${JSON.stringify(nativeFields)}\n` +
           `  fast:   ${JSON.stringify(fastFields)}`,
       );
@@ -66,7 +74,7 @@ for (const [name, [nativeFn, fastFn]] of Object.entries(scenarios)) {
     summary(() => {
       compact(() => {
         bench("globalThis.Response", () => do_not_optimize(nativeFn()));
-        bench("FastResponse", () => do_not_optimize(fastFn()));
+        bench("srvx.FastResponse (node adapter)", () => do_not_optimize(fastFn()));
       });
     });
   });
