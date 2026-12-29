@@ -150,8 +150,10 @@ export function createWaitUntil() {
         });
       promises.add(chained);
     },
-    wait: (): Promise<any> => {
-      return Promise.all(promises);
+    wait: async (): Promise<void> => {
+      while (promises.size > 0) {
+        await Promise.all(promises);
+      }
     },
     /** @internal Number of pending promises. Exposed for testing only. */
     get _size(): number {
