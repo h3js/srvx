@@ -69,6 +69,22 @@ describe("service-worker adapter", () => {
     });
   });
 
+  it("exposes waitUntil on requests handled through server.fetch directly", async () => {
+    const task = Promise.resolve();
+    const server = serve({
+      manual: true,
+      fetch: (request) => {
+        request.waitUntil!(task);
+        return new Response("ok");
+      },
+    });
+    const event = createFetchEvent("http://localhost/");
+
+    expect(await (await server.fetch(event.request, event)).text()).toBe("ok");
+    expect(event.waitUntil).toHaveBeenCalledWith(task);
+    expect(event.respondWith).not.toHaveBeenCalled();
+  });
+
   it("serves non-404 responses from the handler", async () => {
     serve({ fetch: () => new Response("hello", { status: 200 }) });
     // A path with a file extension (previously bypassed by the removed regex).

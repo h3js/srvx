@@ -42,6 +42,11 @@ class ServiceWorkerServer implements Server<ServiceWorkerHandler> {
 
     this.fetch = (request: Request, event: ServiceWorkerFetchEvent) => {
       Object.defineProperties(request, {
+        waitUntil: {
+          value: event.waitUntil.bind(event),
+          writable: true,
+          configurable: true,
+        },
         runtime: {
           enumerable: true,
           value: { name: "service-worker", serviceWorker: { event } },
@@ -92,11 +97,6 @@ class ServiceWorkerServer implements Server<ServiceWorkerHandler> {
     } else if (isServiceWorker) {
       // Listen for the 'fetch' event to handle requests
       this.#fetchListener = (event) => {
-        Object.defineProperty(event.request, "waitUntil", {
-          value: event.waitUntil.bind(event),
-          writable: true,
-          configurable: true,
-        });
         // `respondWith` must be called synchronously (before the event
         // dispatch completes), passing a promise that resolves the response.
         event.respondWith(
