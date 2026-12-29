@@ -264,18 +264,16 @@ class NodeServer implements Server {
   }
 
   async close(closeAll?: boolean): Promise<void> {
-    await Promise.all([
-      this.#wait?.wait(),
-      new Promise<void>((resolve, reject) => {
-        const server = this.node?.server;
-        if (server && closeAll && "closeAllConnections" in server) {
-          server.closeAllConnections();
-        }
-        if (!server || !server.listening) {
-          return resolve();
-        }
-        server.close((error?: Error) => (error ? reject(error) : resolve()));
-      }),
-    ]);
+    await new Promise<void>((resolve, reject) => {
+      const server = this.node?.server;
+      if (server && closeAll && "closeAllConnections" in server) {
+        server.closeAllConnections();
+      }
+      if (!server || !server.listening) {
+        return resolve();
+      }
+      server.close((error?: Error) => (error ? reject(error) : resolve()));
+    });
+    await this.#wait?.wait();
   }
 }

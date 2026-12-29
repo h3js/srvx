@@ -133,6 +133,7 @@ class BunServer implements Server<BunFetchHandler> {
   }
 
   async close(closeAll?: boolean): Promise<void> {
-    await Promise.all([this.#wait?.wait(), Promise.resolve(this.bun?.server?.stop(closeAll))]);
+    await this.bun?.server?.stop(closeAll);
+    await this.#wait?.wait();
   }
 }

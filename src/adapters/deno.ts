@@ -140,6 +140,7 @@ class DenoServer implements Server<DenoFetchHandler> {
   }
 
   async close(): Promise<void> {
-    await Promise.all([this.#wait?.wait(), Promise.resolve(this.deno?.server?.shutdown())]);
+    await this.deno?.server?.shutdown();
+    await this.#wait?.wait();
   }
 }
