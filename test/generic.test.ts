@@ -111,6 +111,31 @@ describe("generic adapter", () => {
     expect(await res.text()).toBe("caught: boom");
   });
 
+  test("close() also awaits waitUntil tasks registered by pending work", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const server = serve({
+      fetch: (req) => {
+        req.waitUntil!(first.promise.then(() => req.waitUntil!(second.promise)));
+        return new Response("ok");
+      },
+    });
+    await server.fetch(new Request("http://localhost/"));
+    let closed = false;
+    const closing = server.close().then(() => {
+      closed = true;
+    });
+    first.resolve();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(closed).toBe(false);
+    } finally {
+      second.resolve();
+      await closing;
+    }
+    expect(closed).toBe(true);
+  });
+
   test("close() awaits pending waitUntil promises", async () => {
     let resolved = false;
     const server = serve({
