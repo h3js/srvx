@@ -1057,3 +1057,48 @@ describe("node request body touched but never read", () => {
     }
   });
 });
+
+describe("node request body cancelled after a partial read", () => {
+  test.each([undefined, 4 * 1024 * 1024])(
+    "responds and does not stall keep-alive (maxRequestBodySize: %s)",
+    async (maxRequestBodySize) => {
+      const server = serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        maxRequestBodySize,
+        async fetch(request) {
+          if (request.method === "GET") return new Response("next");
+          const reader = request.body!.getReader();
+          await reader.read();
+          await reader.cancel();
+          return new Response("too large", { status: 413 });
+        },
+      });
+      await server.ready();
+      const { port } = new URL(server.url!);
+      const socket = net.connect(+port, "127.0.0.1");
+      let data = "";
+      let closed = false;
+      socket.on("error", () => {});
+      socket.on("close", () => (closed = true));
+      socket.on("data", (chunk) => (data += chunk));
+      try {
+        await new Promise((resolve) => socket.once("connect", resolve));
+        const chunk = `30d40\r\n${"x".repeat(200_000)}\r\n`;
+        socket.write(
+          `POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n${chunk}`,
+        );
+        await vi.waitFor(() => expect(data).toContain("HTTP/1.1 413"), { timeout: 3000 });
+        if (!closed) {
+          socket.write(`${chunk}0\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n`);
+        }
+        await vi.waitFor(() => expect(closed || data.includes("HTTP/1.1 200")).toBe(true), {
+          timeout: 3000,
+        });
+      } finally {
+        socket.destroy();
+        await server.close(true);
+      }
+    },
+  );
+});

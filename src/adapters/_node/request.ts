@@ -125,7 +125,7 @@ function isBodySourceFinished(req: NodeServerRequest): boolean {
  * A stream that creates its source on the first read (or cancel). With a zero
  * high-water mark nothing is pulled until a consumer asks for a chunk.
  */
-function lazyStream(create: () => ReadableStream): ReadableStream {
+function lazyStream(create: () => ReadableStream, onCancel: () => void): ReadableStream {
   let reader: ReadableStreamDefaultReader | undefined;
   return new ReadableStream(
     {
@@ -139,6 +139,7 @@ function lazyStream(create: () => ReadableStream): ReadableStream {
         }
       },
       cancel(reason) {
+        onCancel();
         return (reader ??= create().getReader()).cancel(reason);
       },
     },
@@ -374,17 +375,39 @@ export const NodeRequest: {
             // Only touching `request.body` (e.g. to check for one) must leave
             // `req` alone.
             const maxRequestBodySize = this.#maxRequestBodySize;
-            this.#bodyStream = lazyStream(() => {
-              if (isBodySourceFinished(this.#req)) {
-                return erroredStream(this.#bodyError());
-              }
-              const source = Readable.toWeb(
-                this.#req as NodeJS.ReadableStream,
-              ) as unknown as ReadableStream;
-              return maxRequestBodySize === undefined
-                ? source
-                : limitBodyStream(source, maxRequestBodySize);
-            });
+            this.#bodyStream = lazyStream(
+              () => {
+                if (isBodySourceFinished(this.#req)) {
+                  return erroredStream(this.#bodyError());
+                }
+                const source = Readable.toWeb(
+                  this.#req as NodeJS.ReadableStream,
+                ) as unknown as ReadableStream;
+                return maxRequestBodySize === undefined
+                  ? source
+                  : limitBodyStream(source, maxRequestBodySize);
+              },
+              () => {
+                const res = this.runtime?.node?.res;
+                if (
+                  this.#req.httpVersionMajor === 1 &&
+                  !this.#req.complete &&
+                  res &&
+                  "shouldKeepAlive" in res
+                ) {
+                  // Cancelling the Node web-stream bridge destroys the request
+                  // without draining or closing its socket. Close after the
+                  // response so an incomplete upload cannot stall keep-alive.
+                  const socket = res.socket ?? this.#req.socket;
+                  res.shouldKeepAlive = false;
+                  if (res.writableFinished) {
+                    socket?.end();
+                  } else {
+                    res.once("finish", () => socket?.end());
+                  }
+                }
+              },
+            );
             return this.#bodyStream;
           }
         }
